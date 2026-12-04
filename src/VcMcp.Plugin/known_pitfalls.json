@@ -1,0 +1,99 @@
+{
+  "_comment": "Known VC Python API pitfalls (verified in VC 5.1) and Output messages that are noise. 'match' is a regular expression tested against a vc_run_python error; on a hit the hint and example are added to the error and listed in vc_recipes. More entries can be added without a code change in %APPDATA%\\VcMcp\\known_pitfalls.json (same format, merged with this file).",
+  "pitfalls": [
+    {
+      "match": "has no attribute 'Behaviours'",
+      "wrong": "c.Behaviours",
+      "hint": "The API uses American spelling: c.Behaviors.",
+      "example": "for b in c.Behaviors: print(b.Name, b.Type)"
+    },
+    {
+      "match": "has no attribute 'findBehaviour'",
+      "wrong": "c.findBehaviour(...)",
+      "hint": "American spelling: c.findBehavior('Name').",
+      "example": "b = c.findBehavior('Script')"
+    },
+    {
+      "match": "has no attribute 'getProperty'",
+      "wrong": "c.getProperty('X')",
+      "hint": "vcComponent has no getProperty. Properties are read/written through c.Properties['Name'].Value (vc_props does this for many properties at once without Python).",
+      "example": "p = c.Properties['Length']; p.Value = 1200.0"
+    },
+    {
+      "match": "has no attribute 'createProperty'",
+      "wrong": "c.createProperty(...)",
+      "hint": "New properties: c.Properties.create(type, name); with step values vc.vcStepPropertyType (vc_property action=create does it without Python).",
+      "example": "p = c.Properties.create(vc.vcPropertyType.REAL, 'Length'); p.Value = 1200.0"
+    },
+    {
+      "match": "type object 'vcCore.vcPropertyType' has no attribute|vcPropertyType' has no attribute",
+      "wrong": "vc.vcPropertyType.Integer",
+      "hint": "vcPropertyType names are upper case: BOOL, BUTTON, DISTRIBUTION, INT, MATERIAL, MATRIX, PROXY, REAL, STRING, URI, VECTOR.",
+      "example": "c.Properties.create(vc.vcPropertyType.INT, 'Count')"
+    },
+    {
+      "match": "has no attribute 'BoundBox'|has no attribute 'BoundDiagonal'",
+      "wrong": "c.BoundBox / c.BoundDiagonal",
+      "hint": "The box is c.BoundingBox with .Center and .HalfDiagonal (vcVector, in the component's own coordinates). World boxes: vc_bounds.",
+      "example": "b = c.BoundingBox; size = [2 * b.HalfDiagonal.X, 2 * b.HalfDiagonal.Y, 2 * b.HalfDiagonal.Z]"
+    },
+    {
+      "match": "vcBoundingBox' object has no attribute '(Min|Max|Size|Minimum|Maximum)'",
+      "wrong": "c.BoundingBox.Min / .Max",
+      "hint": "vcBoundingBox only has Center, HalfDiagonal and IsValid (component coordinates): min = Center - HalfDiagonal, max = Center + HalfDiagonal. World boxes with min/max/size: vc_bounds.",
+      "example": "b = c.BoundingBox; lo = b.Center - b.HalfDiagonal; hi = b.Center + b.HalfDiagonal"
+    },
+    {
+      "match": "vcMatrix: no constructor defined",
+      "wrong": "vc.vcMatrix()",
+      "hint": "Matrices are created with vc.vcMatrix.new() (identity) or vc.vcMatrix.new(m) (copy); the helper mat(x, y, z, rx, ry, rz) builds one from a pose.",
+      "example": "m = vc.vcMatrix.new(); m.translateAbs(100, 0, 0); m.rotateRelZ(90)"
+    },
+    {
+      "match": "has no attribute 'getWPR'|has no attribute 'getP'",
+      "wrong": "m.getWPR()",
+      "hint": "Position and angles are properties: m.P (vcVector, mm) and m.WPR (vcVector, degrees: X = rx, Y = ry, Z = rz). Relative poses: vc_relpose.",
+      "example": "p, w = m.P, m.WPR; print(p.X, p.Y, p.Z, w.X, w.Y, w.Z)"
+    },
+    {
+      "match": "has no attribute 'ChildComponents'",
+      "wrong": "c.ChildComponents",
+      "hint": "Attached components: c.getChildComponents().",
+      "example": "for ch in c.getChildComponents(): print(ch.Name)"
+    },
+    {
+      "match": "vcComponent' object has no attribute '(Node|RootNode)'",
+      "wrong": "c.Node / c.RootNode",
+      "hint": "A vcComponent is itself its root node: use c directly (c.Children, c.findNode('Name'), c.RootFeature, c.Geometry, c.WorldPositionMatrix).",
+      "example": "n = c.findNode('Link1'); print(n.WorldPositionMatrix.P)"
+    },
+    {
+      "match": "Python type 'str' is not known",
+      "wrong": "p.Value = ['Conveyor #2'] on a reference property",
+      "hint": "Reference properties (e.g. SignalActions::ExcludeGrasping) take the objects, not their names. vc_props and vc_robot_signal_actions settings resolve names themselves.",
+      "example": "p = rob.Properties['SignalActions::ExcludeGrasping']; p.Value = [world.findComponent('Conveyor #2')]"
+    },
+    {
+      "match": "rVariable with name (MaxSpeed|MaxAcceleration|MaxDeceleration|SoftMinLimit|SoftMaxLimit) not found",
+      "wrong": "dof.MaxSpeed = ... without a controller",
+      "hint": "vcDof.MaxSpeed/MaxAcceleration/MaxDeceleration exist only after dof.Controller is set. MinLimit/MaxLimit are expression properties: set them as text through dof.Properties.",
+      "example": "dof.Controller = servo; dof.MaxSpeed = 500"
+    },
+    {
+      "match": "has no attribute 'vcBehaviorType'",
+      "wrong": "vc.vcBehaviorType",
+      "hint": "Behavior types are in vcBehaviors: import vcBehaviors as vb; vb.vcBehaviorType.PYTHON_SCRIPT.",
+      "example": "import vcBehaviors as vb; s = c.createBehavior(vb.vcBehaviorType.PYTHON_SCRIPT, 'Script')"
+    },
+    {
+      "match": "(?!)",
+      "wrong": "reading n.WorldPositionMatrix / joint.CurrentValue in a script during the run",
+      "hint": "During a run VC updates joint values and world matrices only when it renders (at speed 20 rarely): a srv.move then seems to jump to its end, and nodes of components moved by a script via PositionMatrix lag behind by up to metres. app.render() does not help. Call vc.getSimulation().update() right before reading (checked in VC 5.1). Exact poses at a point in time: vc_relpose with at_time_s; animated export: vc_export_animation.",
+      "example": "sim = vc.getSimulation(); sim.update(); z = c.findNode('Link1').WorldPositionMatrix.P.Z"
+    }
+  ],
+  "message_noise": [
+    "SOAP communication initiali[sz]",
+    "^EXCEPTION! Details: 'Invalid URI: The hostname could not be parsed\\.'"
+  ]
+}

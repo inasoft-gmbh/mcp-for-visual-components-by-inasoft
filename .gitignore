@@ -1,0 +1,17 @@
+# Build output
+bin/
+obj/
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*_wpftmp.csproj
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# Outdated preview images of the former popup window
+docs/vorschau/
+installer/output/
+tests/results/

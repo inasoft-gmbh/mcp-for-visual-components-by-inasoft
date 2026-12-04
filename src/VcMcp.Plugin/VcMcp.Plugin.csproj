@@ -1,0 +1,146 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="15.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+  <PropertyGroup>
+    <Configuration Condition=" '$(Configuration)' == '' ">Release</Configuration>
+    <Platform Condition=" '$(Platform)' == '' ">x64</Platform>
+    <ProjectGuid>{6B1E7A52-2C0B-4E0E-9B55-5E7C1E3D9A01}</ProjectGuid>
+    <OutputType>Library</OutputType>
+    <RootNamespace>VcMcp</RootNamespace>
+    <!-- Visual Components loads plugins matching the pattern UX.*.dll -->
+    <AssemblyName>UX.VcMcp</AssemblyName>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <FileAlignment>512</FileAlignment>
+    <ProjectTypeGuids>{60dc8134-eba5-43b8-bcc9-bb4bc16c2548};{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}</ProjectTypeGuids>
+    <LangVersion>7.3</LangVersion>
+    <CodePage>65001</CodePage>
+    <PlatformTarget>x64</PlatformTarget>
+    <OutputPath>..\..\bin\$(Configuration)\</OutputPath>
+    <WarningLevel>4</WarningLevel>
+    <ErrorReport>prompt</ErrorReport>
+    <!-- Installation folder of Visual Components (references + deploy target) -->
+    <VcDir Condition=" '$(VcDir)' == '' ">C:\Program Files\Visual Components\Visual Components Professional 5.1\</VcDir>
+    <!-- With /p:DeployToVc=false the project is only built, not copied to the VC folder -->
+    <DeployToVc Condition=" '$(DeployToVc)' == '' ">true</DeployToVc>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)' == 'Debug' ">
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>full</DebugType>
+    <Optimize>false</Optimize>
+    <DefineConstants>DEBUG;TRACE</DefineConstants>
+  </PropertyGroup>
+  <PropertyGroup Condition=" '$(Configuration)' == 'Release' ">
+    <DebugType>pdbonly</DebugType>
+    <Optimize>true</Optimize>
+    <DefineConstants>TRACE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Caliburn.Micro">
+      <HintPath>$(VcDir)Caliburn.Micro.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Create3D.Shared">
+      <HintPath>$(VcDir)Create3D.Shared.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="UX.Shared">
+      <HintPath>$(VcDir)UX.Shared.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="UX.Shared.Infrastructure">
+      <HintPath>$(VcDir)UX.Shared.Infrastructure.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <!-- Needed by the XAML compiler to resolve UX.Shared.Infrastructure -->
+    <Reference Include="log4net">
+      <HintPath>$(VcDir)log4net.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="VisualComponents.Connectivity.Core">
+      <HintPath>$(VcDir)VisualComponents.Connectivity.Core.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>$(VcDir)Newtonsoft.Json.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
+    <Reference Include="System" />
+    <Reference Include="System.ComponentModel.Composition" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Xml" />
+    <Reference Include="System.Xaml" />
+    <Reference Include="Microsoft.CSharp" />
+    <Reference Include="WindowsBase" />
+    <Reference Include="PresentationCore" />
+    <Reference Include="PresentationFramework" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="Properties\AssemblyInfo.cs" />
+    <Compile Include="McpPlugin.cs" />
+    <Compile Include="McpSettings.cs" />
+    <Compile Include="HttpServer.cs" />
+    <Compile Include="McpHandler.cs" />
+    <Compile Include="VcDispatcher.cs" />
+    <Compile Include="PythonRunner.cs" />
+    <Compile Include="VcTools.cs" />
+    <Compile Include="VcTools.Extended.cs" />
+    <Compile Include="VcTools.More.cs" />
+    <Compile Include="VcTools.Features.cs" />
+    <Compile Include="VcTools.Drawing.cs" />
+    <Compile Include="VcTools.ViaSolver.cs" />
+    <Compile Include="VcTools.Physics.cs" />
+    <Compile Include="ToolGroups.cs" />
+    <Compile Include="VcTools.Study.cs" />
+    <Compile Include="VcTools.Batch.cs" />
+    <Compile Include="UndoHelper.cs" />
+    <Compile Include="SessionChanges.cs" />
+    <Compile Include="LayoutWatch.cs" />
+    <Compile Include="VcTools.Background.cs" />
+    <Compile Include="VcTools.Toolkit.cs" />
+    <Compile Include="VcConnectivity.cs" />
+    <Compile Include="VcConnectivityEdit.cs" />
+    <Compile Include="Loc.cs" />
+    <Compile Include="Branding.cs" />
+    <Compile Include="KnownIssues.cs" />
+    <Compile Include="GltfExport.cs" />
+    <Compile Include="VcTools.Gltf.cs" />
+    <Compile Include="VcTools.Collisions.cs" />
+    <Compile Include="McpPanelViewModel.cs" />
+    <Compile Include="McpPanelView.xaml.cs">
+      <DependentUpon>McpPanelView.xaml</DependentUpon>
+    </Compile>
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Ribbon icons: the build copies them to Icons\Mcp in the VC folder -->
+    <None Include="Icons\Mcp\*.svg" />
+    <!-- Company logo for the panel header and the Info page (optional: without it a text mark is shown) -->
+    <Resource Include="Resources\*.png" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Python\vcmcp_lib.py">
+      <LogicalName>VcMcp.Python.vcmcp_lib.py</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="known_pitfalls.json">
+      <LogicalName>VcMcp.known_pitfalls.json</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="Recipes.md">
+      <LogicalName>VcMcp.Recipes.md</LogicalName>
+    </EmbeddedResource>
+  </ItemGroup>
+  <ItemGroup>
+    <Page Include="McpPanelView.xaml">
+      <SubType>Designer</SubType>
+      <Generator>MSBuild:Compile</Generator>
+    </Page>
+  </ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+  <Target Name="DeployToVisualComponents" AfterTargets="Build" Condition=" '$(DeployToVc)' == 'true' ">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(VcDir)" />
+    <Copy SourceFiles="$(TargetDir)$(TargetName).pdb" DestinationFolder="$(VcDir)" Condition="Exists('$(TargetDir)$(TargetName).pdb')" />
+    <ItemGroup>
+      <McpIcon Include="$(MSBuildProjectDirectory)\Icons\Mcp\*.svg" />
+    </ItemGroup>
+    <Copy SourceFiles="@(McpIcon)" DestinationFolder="$(VcDir)Icons\Mcp" />
+    <Message Importance="high" Text="UX.VcMcp.dll and icons copied to $(VcDir)." />
+  </Target>
+</Project>

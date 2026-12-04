@@ -1,0 +1,24 @@
+﻿MCP by Inasoft - MCP server for Visual Components
+Copyright (C) 2026 Inasoft Systems GmbH, Schweiz - www.inasoft.ch
+
+Was das Plugin tut
+Das Plugin lässt einen KI-Assistenten (zum Beispiel Claude) eine laufende Instanz von Visual Components über das Model
+Context Protocol steuern: Er kann Layouts, Komponenten, Roboterprogramme und Simulationen lesen, aufbauen und ändern.
+
+Bitte beachten
+- Änderungen der KI können falsch oder unvollständig sein. Speichern Sie Ihre Arbeit, bevor die KI ein Layout ändert,
+  und prüfen Sie jedes Ergebnis, bevor Sie sich darauf verlassen (Layouts, Taktzeiten, Erreichbarkeit, Kollisionen,
+  Roboterprogramme).
+- Roboterprogramme, SPS-Logik und andere Ergebnisse dürfen nie ohne Prüfung und Test nach den geltenden
+  Sicherheitsvorschriften auf eine reale Anlage übertragen werden.
+- Standardmässig nimmt der Server nur Verbindungen von diesem Rechner an. Wenn Sie ihn im Netzwerk öffnen, verwenden
+  Sie das Token.
+
+Keine Gewährleistung, beschränkte Haftung
+Die Software wird kostenlos und "wie besehen" ohne jede Gewährleistung bereitgestellt, soweit gesetzlich zulässig.
+Die Inasoft Systems GmbH haftet nicht für Schäden aus ihrer Verwendung, soweit gesetzlich zulässig.
+Einzelheiten stehen in der Lizenz auf der nächsten Seite (GNU AGPL v3, Abschnitte 15 und 16).
+
+Kein Produkt von Visual Components
+MCP by Inasoft ist kein Produkt von Visual Components und steht in keiner Verbindung zu Visual Components.
+Visual Components ist eine Marke ihres Inhabers. Für Visual Components brauchen Sie eine eigene Lizenz.

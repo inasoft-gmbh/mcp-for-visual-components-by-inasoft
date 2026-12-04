@@ -1,0 +1,374 @@
+<!--
+    MCP by Inasoft - MCP server for Visual Components
+    Copyright (C) 2026 Inasoft Systems GmbH
+    SPDX-License-Identifier: AGPL-3.0-only
+    Additional terms under AGPL section 7: see LICENSE-ADDITIONAL-TERMS.md
+-->
+<UserControl x:Class="VcMcp.McpPanelView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:l="clr-namespace:VcMcp"
+             FontFamily="Segoe UI" FontSize="13" UseLayoutRounding="True" SnapsToDevicePixels="True"
+             Background="{DynamicResource McpPanelBrush}" Foreground="{DynamicResource McpFgBrush}">
+    <!--
+        Content of the docked "MCP Server" panel (right-hand side, next to "Properties").
+        Colors and styles come from VC's resources (Theme...Color, VC...Style) and therefore follow
+        the light or dark theme. If a key is missing, WPF's default appearance applies.
+        Texts: {l:Loc Key}, see Loc.cs (a binding: follows a language change at runtime).
+    -->
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility" />
+
+        <!-- Colors from the VC theme -->
+        <SolidColorBrush x:Key="McpPanelBrush" Color="{DynamicResource ThemeBgM1Color}" />
+        <SolidColorBrush x:Key="McpCardBrush" Color="{DynamicResource ThemeBgColor}" />
+        <SolidColorBrush x:Key="McpInsetBrush" Color="{DynamicResource ThemeBgM2Color}" />
+        <SolidColorBrush x:Key="McpLineBrush" Color="{DynamicResource ThemeBgP1Color}" />
+        <SolidColorBrush x:Key="McpFgBrush" Color="{DynamicResource ThemeFgColor}" />
+        <SolidColorBrush x:Key="McpDimBrush" Color="{DynamicResource ThemeFgM1Color}" />
+        <SolidColorBrush x:Key="McpOffBrush" Color="{DynamicResource ThemeFgM2Color}" />
+        <SolidColorBrush x:Key="McpAccentBrush" Color="{DynamicResource ThemeIdColor}" />
+        <SolidColorBrush x:Key="McpHoverBrush" Color="{DynamicResource ThemeIdM2Color}" />
+        <SolidColorBrush x:Key="McpOkBrush" Color="{DynamicResource ThemeExtraColor}" />
+        <SolidColorBrush x:Key="McpWarnBrush" Color="{DynamicResource ThemeAlertBrightColor}" />
+        <SolidColorBrush x:Key="McpErrorBrush" Color="{DynamicResource ThemeAlertHighColor}" />
+
+        <!-- Text -->
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource McpFgBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="McpSection" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource McpFgBrush}" />
+            <Setter Property="FontSize" Value="17" />
+            <Setter Property="Margin" Value="0,12,0,6" />
+        </Style>
+        <Style x:Key="McpDim" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{StaticResource McpDimBrush}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="TextWrapping" Value="Wrap" />
+        </Style>
+
+        <!-- Indented content below a section heading -->
+        <Style x:Key="McpRow" TargetType="FrameworkElement">
+            <Setter Property="Margin" Value="12,0,0,0" />
+        </Style>
+
+        <!-- Read-only fields and code: dark inset, monospaced font -->
+        <Style x:Key="McpCodeBox" TargetType="TextBox">
+            <Setter Property="Background" Value="{StaticResource McpInsetBrush}" />
+            <Setter Property="Foreground" Value="{StaticResource McpFgBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource McpLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="FontFamily" Value="Consolas" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="6,4" />
+            <Setter Property="IsReadOnly" Value="True" />
+            <Setter Property="CaretBrush" Value="{StaticResource McpFgBrush}" />
+            <Setter Property="SelectionBrush" Value="{StaticResource McpAccentBrush}" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}">
+                            <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"
+                                          Style="{DynamicResource VCScrollViewerStyle}" />
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Log -->
+        <Style x:Key="McpLogList" TargetType="ListBox">
+            <Setter Property="Background" Value="{StaticResource McpInsetBrush}" />
+            <Setter Property="BorderBrush" Value="{StaticResource McpLineBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="FontFamily" Value="Consolas" />
+            <Setter Property="FontSize" Value="11.5" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBox">
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}">
+                            <ScrollViewer Style="{DynamicResource VCScrollViewerStyle}" Focusable="False"
+                                          HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto">
+                                <ItemsPresenter Margin="0,3" />
+                            </ScrollViewer>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="McpLogItem" TargetType="ListBoxItem">
+            <Setter Property="Foreground" Value="{StaticResource McpFgBrush}" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="bd" Background="Transparent" Padding="6,2">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="{StaticResource McpHoverBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="bd" Property="Background" Value="{StaticResource McpHoverBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Tabs inside the panel: flat, active tab with an accent line -->
+        <Style x:Key="McpTab" TargetType="RadioButton">
+            <Setter Property="Foreground" Value="{StaticResource McpDimBrush}" />
+            <Setter Property="FontSize" Value="14" />
+            <Setter Property="GroupName" Value="McpPages" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="bd" Background="Transparent" BorderBrush="Transparent" BorderThickness="0,0,0,2"
+                                Padding="2,5,2,5" Margin="0,0,18,0">
+                            <ContentPresenter TextElement.Foreground="{TemplateBinding Foreground}" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter Property="Foreground" Value="{StaticResource McpFgBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter Property="Foreground" Value="{StaticResource McpFgBrush}" />
+                                <Setter TargetName="bd" Property="BorderBrush" Value="{StaticResource McpAccentBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <DockPanel Background="{StaticResource McpPanelBrush}">
+
+        <!-- Server state: always visible -->
+        <StackPanel DockPanel.Dock="Top" Margin="10,10,10,0">
+            <!-- Product and company: always visible (also in screenshots and videos); a click shows the Info tab -->
+            <StackPanel Orientation="Horizontal" Margin="0,0,0,8" Cursor="Hand" Background="Transparent"
+                        HorizontalAlignment="Left" ToolTip="{l:Loc HeaderTip}" MouseLeftButtonUp="Header_Click">
+                <TextBlock x:Name="headerTitle" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Bottom" />
+                <Image x:Name="headerLogo" Height="17" Margin="6,0,0,2" Stretch="Uniform" VerticalAlignment="Bottom"
+                       Visibility="Collapsed" RenderOptions.BitmapScalingMode="HighQuality" />
+            </StackPanel>
+            <TextBlock Text="{l:Loc Intro}" TextWrapping="Wrap" Margin="0,0,0,10" />
+            <Border Background="{StaticResource McpCardBrush}" BorderBrush="{StaticResource McpLineBrush}"
+                    BorderThickness="1" Padding="10,8">
+                <DockPanel>
+                    <Button x:Name="btnStartStop" DockPanel.Dock="Right" Style="{DynamicResource VCButtonStyle}"
+                            Content="{l:Loc Start}" MinWidth="76" Height="26" VerticalAlignment="Center" Click="StartStop_Click" />
+                    <Ellipse x:Name="statusDot" Width="12" Height="12" Fill="{StaticResource McpOffBrush}"
+                             VerticalAlignment="Center" Margin="0,0,10,0" />
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                        <TextBlock x:Name="statusText" Text="{l:Loc StatusStopped}" FontSize="14" />
+                        <TextBlock x:Name="statusDetail" Style="{StaticResource McpDim}" FontFamily="Consolas" FontSize="11.5" />
+                    </StackPanel>
+                </DockPanel>
+            </Border>
+        </StackPanel>
+
+        <!-- Tabs -->
+        <Border DockPanel.Dock="Top" Margin="10,10,10,0" BorderBrush="{StaticResource McpLineBrush}" BorderThickness="0,0,0,1">
+            <StackPanel Orientation="Horizontal">
+                <RadioButton x:Name="tabSettings" Style="{StaticResource McpTab}" Content="{l:Loc TabSettings}" IsChecked="True" />
+                <RadioButton x:Name="tabConnect" Style="{StaticResource McpTab}" Content="{l:Loc TabConnect}" />
+                <RadioButton x:Name="tabLog" Style="{StaticResource McpTab}" Content="{l:Loc TabLog}" />
+                <RadioButton x:Name="tabInfo" Style="{StaticResource McpTab}" Content="{l:Loc TabInfo}" />
+            </StackPanel>
+        </Border>
+
+        <!-- Apply / Cancel: on every tab; both close the panel -->
+        <DockPanel DockPanel.Dock="Bottom" Margin="10,8,10,10">
+            <Button DockPanel.Dock="Right" Style="{DynamicResource VCButtonStyle}" Content="{l:Loc Cancel}" MinWidth="90"
+                    Height="26" VerticalAlignment="Bottom" Margin="8,0,0,0" Click="Cancel_Settings_Click" />
+            <Button DockPanel.Dock="Right" Style="{DynamicResource VCButtonStyle}" Content="{l:Loc Apply}" MinWidth="90"
+                    Height="26" VerticalAlignment="Bottom" Click="Apply_Click" />
+            <TextBlock x:Name="errorText" Foreground="{StaticResource McpErrorBrush}" TextWrapping="Wrap"
+                       Margin="0,0,10,0" VerticalAlignment="Center" />
+        </DockPanel>
+
+        <Grid Margin="10,0,10,0">
+
+            <!-- Settings -->
+            <ScrollViewer Style="{DynamicResource VCScrollViewerStyle}" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled" Focusable="False"
+                          Visibility="{Binding IsChecked, ElementName=tabSettings, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel>
+                    <TextBlock Text="{l:Loc SectionNetwork}" Style="{StaticResource McpSection}" />
+                    <Grid Style="{StaticResource McpRow}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="128" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="30" /><RowDefinition Height="30" /><RowDefinition Height="30" />
+                            <RowDefinition Height="30" /><RowDefinition Height="26" /><RowDefinition Height="30" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Text="{l:Loc IpAddress}" />
+                        <ComboBox x:Name="cbAddress" Grid.Row="0" Grid.Column="1" Style="{DynamicResource VCComboBoxStyle}"
+                                  IsEditable="True" Height="24" ToolTip="{l:Loc IpAddressTip}" />
+
+                        <TextBlock Grid.Row="1" Text="{l:Loc Port}" />
+                        <TextBox x:Name="tbPort" Grid.Row="1" Grid.Column="1" Style="{DynamicResource VCTextBoxStyle}"
+                                 Height="24" Width="80" HorizontalAlignment="Left" />
+
+                        <TextBlock Grid.Row="2" Text="{l:Loc Path}" />
+                        <TextBox x:Name="tbPath" Grid.Row="2" Grid.Column="1" Style="{DynamicResource VCTextBoxStyle}" Height="24" />
+
+                        <TextBlock Grid.Row="3" Text="{l:Loc AutoStart}" ToolTip="{l:Loc AutoStartTip}" />
+                        <CheckBox x:Name="cbAutoStart" Grid.Row="3" Grid.Column="1" Style="{DynamicResource VCCheckBoxStyle}"
+                                  HorizontalAlignment="Left" VerticalAlignment="Center" ToolTip="{l:Loc AutoStartTip}" />
+
+                        <TextBlock Grid.Row="4" Grid.ColumnSpan="2" Text="{l:Loc ClientUrl}" />
+                        <DockPanel Grid.Row="5" Grid.ColumnSpan="2">
+                            <Button DockPanel.Dock="Right" Style="{DynamicResource VCButtonStyle}" Content="{l:Loc Copy}"
+                                    MinWidth="70" Height="24" Margin="6,0,0,0" Click="CopyUrl_Click" />
+                            <TextBox x:Name="tbUrl" Style="{StaticResource McpCodeBox}" Height="24" Padding="5,2"
+                                     VerticalContentAlignment="Center" />
+                        </DockPanel>
+                    </Grid>
+
+                    <TextBlock Text="{l:Loc SectionAccess}" Style="{StaticResource McpSection}" />
+                    <Grid Style="{StaticResource McpRow}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="128" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="30" /><RowDefinition Height="30" /><RowDefinition Height="26" />
+                            <RowDefinition Height="30" /><RowDefinition Height="30" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Text="{l:Loc ReadOnly}" ToolTip="{l:Loc ReadOnlyTip}" />
+                        <CheckBox x:Name="cbReadOnly" Grid.Row="0" Grid.Column="1" Style="{DynamicResource VCCheckBoxStyle}"
+                                  HorizontalAlignment="Left" VerticalAlignment="Center" ToolTip="{l:Loc ReadOnlyTip}" />
+
+                        <TextBlock Grid.Row="1" Text="{l:Loc RequireToken}" />
+                        <CheckBox x:Name="cbToken" Grid.Row="1" Grid.Column="1" Style="{DynamicResource VCCheckBoxStyle}"
+                                  HorizontalAlignment="Left" VerticalAlignment="Center" />
+
+                        <TextBlock Grid.Row="2" Grid.ColumnSpan="2" Text="{l:Loc Token}" />
+                        <TextBox x:Name="tbToken" Grid.Row="3" Grid.ColumnSpan="2" Style="{DynamicResource VCTextBoxStyle}" Height="24" />
+
+                        <StackPanel Grid.Row="4" Grid.ColumnSpan="2" Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button Style="{DynamicResource VCButtonStyle}" Content="{l:Loc Copy}" MinWidth="70" Height="24"
+                                    Margin="0,0,6,0" Click="CopyToken_Click" />
+                            <Button Style="{DynamicResource VCButtonStyle}" Content="{l:Loc NewToken}" MinWidth="96" Height="24"
+                                    Click="NewToken_Click" />
+                        </StackPanel>
+                    </Grid>
+                    <TextBlock x:Name="tokenHint" Foreground="{StaticResource McpWarnBrush}" TextWrapping="Wrap"
+                               FontSize="12" Margin="12,6,0,6" />
+
+                    <TextBlock Text="{l:Loc SectionToolGroups}" Style="{StaticResource McpSection}" />
+                    <StackPanel Style="{StaticResource McpRow}">
+                        <TextBlock Style="{StaticResource McpDim}" Text="{l:Loc ToolGroupsHint}" TextWrapping="Wrap" Margin="0,0,0,6" />
+                        <StackPanel x:Name="spToolGroups" />
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Connect -->
+            <ScrollViewer Style="{DynamicResource VCScrollViewerStyle}" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled" Focusable="False"
+                          Visibility="{Binding IsChecked, ElementName=tabConnect, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel>
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Style="{DynamicResource VCButtonStyle}" Content="{l:Loc Copy}" MinWidth="70"
+                                Height="24" VerticalAlignment="Bottom" Margin="0,0,0,6" Click="CopyCode_Click" />
+                        <TextBlock Text="Claude Code" Style="{StaticResource McpSection}" />
+                    </DockPanel>
+                    <StackPanel Style="{StaticResource McpRow}">
+                        <TextBlock Style="{StaticResource McpDim}" Text="{l:Loc ClaudeCodeHint}" Margin="0,0,0,5" />
+                        <TextBox x:Name="tbClaudeCode" Style="{StaticResource McpCodeBox}" TextWrapping="Wrap" Height="78"
+                                 VerticalScrollBarVisibility="Auto" />
+                    </StackPanel>
+
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right" Style="{DynamicResource VCButtonStyle}" Content="{l:Loc Copy}" MinWidth="70"
+                                Height="24" VerticalAlignment="Bottom" Margin="0,0,0,6" Click="CopyDesktop_Click" />
+                        <TextBlock Text="Claude Desktop" Style="{StaticResource McpSection}" />
+                    </DockPanel>
+                    <StackPanel Style="{StaticResource McpRow}">
+                        <TextBlock Style="{StaticResource McpDim}" Text="{l:Loc ClaudeDesktopHint}" Margin="0,0,0,5" />
+                        <TextBox x:Name="tbClaudeDesktop" Style="{StaticResource McpCodeBox}" TextWrapping="NoWrap" Height="190"
+                                 AcceptsReturn="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" />
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+
+            <!-- Log -->
+            <DockPanel Margin="0,10,0,10"
+                       Visibility="{Binding IsChecked, ElementName=tabLog, Converter={StaticResource BoolToVisibility}}">
+                <DockPanel DockPanel.Dock="Bottom" Margin="0,8,0,0">
+                    <Button DockPanel.Dock="Right" Style="{DynamicResource VCButtonStyle}" Content="{l:Loc LogClear}" MinWidth="70"
+                            Height="24" Click="ClearLog_Click" />
+                    <Button DockPanel.Dock="Right" Style="{DynamicResource VCButtonStyle}" Content="{l:Loc LogCancel}"
+                            MinWidth="110" Height="24" Margin="0,0,6,0" Click="Cancel_Click" ToolTip="{l:Loc LogCancelTip}" />
+                    <TextBlock x:Name="logHint" Style="{StaticResource McpDim}" />
+                </DockPanel>
+                <ListBox x:Name="lbLog" Style="{StaticResource McpLogList}" ItemContainerStyle="{StaticResource McpLogItem}">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate>
+                            <TextBlock x:Name="line" Text="{Binding}" FontFamily="Consolas" />
+                            <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding IsError}" Value="True">
+                                    <Setter TargetName="line" Property="Foreground" Value="{StaticResource McpWarnBrush}" />
+                                </DataTrigger>
+                            </DataTemplate.Triggers>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </DockPanel>
+
+            <!-- Info: product, company, licence (texts set in code from Branding and Loc) -->
+            <ScrollViewer Style="{DynamicResource VCScrollViewerStyle}" VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled" Focusable="False"
+                          Visibility="{Binding IsChecked, ElementName=tabInfo, Converter={StaticResource BoolToVisibility}}">
+                <StackPanel Margin="0,0,0,10">
+                    <!-- top of the logo (the three stripes) flush with the top of the page content -->
+                    <Image x:Name="infoLogo" MaxHeight="120" MaxWidth="260" HorizontalAlignment="Left" VerticalAlignment="Top" Stretch="Uniform"
+                           Visibility="Collapsed" Margin="0,0,0,10" RenderOptions.BitmapScalingMode="HighQuality" />
+                    <TextBlock x:Name="infoWordmark" FontSize="28" FontWeight="SemiBold" Foreground="{StaticResource McpAccentBrush}"
+                               Margin="0,0,0,6" />
+                    <TextBlock x:Name="infoProduct" FontSize="17" />
+                    <TextBlock x:Name="infoVersion" Style="{StaticResource McpDim}" Margin="0,2,0,0" />
+                    <TextBlock Text="{l:Loc InfoService}" TextWrapping="Wrap" Margin="0,12,0,0" />
+
+                    <TextBlock Text="{l:Loc InfoSectionContact}" Style="{StaticResource McpSection}" />
+                    <StackPanel Style="{StaticResource McpRow}">
+                        <TextBlock x:Name="infoWebsite" />
+                        <TextBlock x:Name="infoEmail" Margin="0,4,0,0" />
+                        <TextBlock Style="{StaticResource McpDim}" Text="{l:Loc InfoMention}" Margin="0,8,0,0" />
+                    </StackPanel>
+
+                    <TextBlock Text="{l:Loc InfoSectionLicense}" Style="{StaticResource McpSection}" />
+                    <StackPanel Style="{StaticResource McpRow}">
+                        <TextBlock x:Name="infoCopyright" TextWrapping="Wrap" />
+                        <TextBlock x:Name="infoLicense" TextWrapping="Wrap" Margin="0,4,0,0" />
+                        <TextBlock x:Name="infoSource" Margin="0,4,0,0" />
+                        <TextBlock Style="{StaticResource McpDim}" Text="{l:Loc InfoNoWarranty}" Margin="0,8,0,0" />
+                    </StackPanel>
+
+                    <TextBlock Text="{l:Loc InfoSectionNotice}" Style="{StaticResource McpSection}" />
+                    <StackPanel Style="{StaticResource McpRow}">
+                        <TextBlock x:Name="infoNotAffiliated" Style="{StaticResource McpDim}" />
+                        <TextBlock Style="{StaticResource McpDim}" Text="{l:Loc InfoThirdParty}" Margin="0,6,0,0" />
+                    </StackPanel>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
+    </DockPanel>
+</UserControl>
