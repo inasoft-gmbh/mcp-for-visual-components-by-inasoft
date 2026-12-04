@@ -6,8 +6,8 @@
 # Renders the MCP logo (src\VcMcp.Plugin\Icons\Mcp\mcpOpen.svg, a single SVG path) into the installer assets:
 #   assets\VcMcp.ico            setup and uninstall icon (16 ... 256 px)
 # and the Inasoft logo (assets\logo_master.png, full resolution, transparent) into the wizard images:
-#   assets\WizardSmall<pct>.bmp page header image   (150 x 58 at 100 % ... 300 x 116 at 200 %, compact logo, right-aligned)
-#   assets\WizardLarge<pct>.bmp finish page image   (164 x 314 at 100 % ... 328 x 628 at 200 %, compact logo)
+#   assets\WizardSmall<pct>.bmp page header image   (150 x 58 at 100 % ... 300 x 116 at 200 %, logo as designed, right-aligned)
+#   assets\WizardLarge<pct>.bmp finish page image   (164 x 314 at 100 % ... 328 x 628 at 200 %, logo as designed)
 # One image per display scaling (100, 125, 150, 175, 200 %), so that Setup never stretches them.
 # Uses WPF and GDI+ only, no extra tools.
 param([string]$OutDir = (Join-Path $PSScriptRoot "assets"))
@@ -73,33 +73,21 @@ $w.Flush()
 Add-Type -ReferencedAssemblies System.Drawing -TypeDefinition @"
 using System; using System.Drawing; using System.Drawing.Drawing2D; using System.Drawing.Imaging; using System.Collections.Generic;
 public static class WizardLogo {
-    // compact logo: the rows with content (stripes, word mark, slogan) stacked with a small gap instead of the large one
-    public static Bitmap Compact(string master) {
+    // the logo as designed, only cut to its content: the distance between the stripes and the word mark is part of the
+    // logo and must not change (an earlier version stacked the rows closer together and moved the stripes)
+    public static Bitmap Trim(string master) {
         var src = new Bitmap(master);
         var data = src.LockBits(new Rectangle(0, 0, src.Width, src.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
         var px = new byte[data.Stride * src.Height];
         System.Runtime.InteropServices.Marshal.Copy(data.Scan0, px, 0, px.Length);
         src.UnlockBits(data);
-        var seg = new List<int[]>(); int start = -1;
-        for (int y = 0; y <= src.Height; y++) {
-            bool any = false;
-            if (y < src.Height) for (int x = 0; x < src.Width; x++) if (px[y * data.Stride + x * 4 + 3] > 20) { any = true; break; }
-            if (any && start < 0) start = y;
-            if (!any && start >= 0) { seg.Add(new[] { start, y - 1 }); start = -1; }
-        }
-        int gap = (int)((seg[0][1] - seg[0][0] + 1) * 0.35), total = 0;
-        foreach (var s in seg) total += s[1] - s[0] + 1;
-        total += gap * (seg.Count - 1);
-        var outB = new Bitmap(src.Width, total, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(outB)) {
-            g.CompositingMode = CompositingMode.SourceCopy;
-            int top = 0;
-            foreach (var s in seg) {
-                int h = s[1] - s[0] + 1;
-                g.DrawImage(src, new Rectangle(0, top, src.Width, h), new Rectangle(0, s[0], src.Width, h), GraphicsUnit.Pixel);
-                top += h + gap;
-            }
-        }
+        int x0 = src.Width, y0 = src.Height, x1 = -1, y1 = -1;
+        for (int y = 0; y < src.Height; y++)
+            for (int x = 0; x < src.Width; x++)
+                if (px[y * data.Stride + x * 4 + 3] > 20) {
+                    if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+                }
+        var outB = src.Clone(new Rectangle(x0, y0, x1 - x0 + 1, y1 - y0 + 1), PixelFormat.Format32bppArgb);
         src.Dispose();
         return outB;
     }
@@ -125,14 +113,14 @@ public static class WizardLogo {
     }
 }
 "@
-$compact = [WizardLogo]::Compact((Join-Path $PSScriptRoot "assets\logo_master.png"))
+$logo = [WizardLogo]::Trim((Join-Path $PSScriptRoot "assets\logo_master.png"))
 foreach ($pct in 100, 125, 150, 175, 200) {
     $f = $pct / 100.0
     $r = { param($v) [int][Math]::Round($v * $f) }
     # page header: right-aligned over the full header height ([Code] LayoutHeaderLogo widens the box)
-    [WizardLogo]::Render($compact, (& $r 150), (& $r 58), 6 * $f, 1.0, -1, (Join-Path $OutDir "WizardSmall$pct.bmp"))
+    [WizardLogo]::Render($logo, (& $r 150), (& $r 58), 6 * $f, 1.0, -1, (Join-Path $OutDir "WizardSmall$pct.bmp"))
     # finish page: centered in the upper part
-    [WizardLogo]::Render($compact, (& $r 164), (& $r 314), 20 * $f, 0.5, 60 * $f, (Join-Path $OutDir "WizardLarge$pct.bmp"))
+    [WizardLogo]::Render($logo, (& $r 164), (& $r 314), 20 * $f, 0.5, 60 * $f, (Join-Path $OutDir "WizardLarge$pct.bmp"))
 }
-$compact.Dispose()
+$logo.Dispose()
 "Assets written to $OutDir"
