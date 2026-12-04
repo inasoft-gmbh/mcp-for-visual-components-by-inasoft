@@ -13,3 +13,8 @@ never contain:
 Write every example generically (e.g. `Link1`, `Length`, "a door moved by srv.move", "a PLC status property").
 The same project never comes back, so specific examples have no value anyway. Before committing, search the diff for
 the project numbers and names of the report you worked from.
+
+The pre-push check `.githooks/pre-push-check.ps1` (enabled with `git config core.hooksPath .githooks`) stops pushes
+with private addresses, personal paths, e-mail addresses, secrets and the local patterns in
+`.git/info/forbidden-patterns.txt`. Add the project numbers and names of a new report to that local file; never put
+them into the repository. Do not bypass the check with `--no-verify`.
