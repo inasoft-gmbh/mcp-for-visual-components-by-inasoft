@@ -39,6 +39,8 @@ namespace VcMcp
             public RunExtras Extras;
             public JObject Args;
             public CollisionCheck Collisions;
+            public JointLimitWatch Joints;
+            public bool Acceptance;
             public readonly SimRunMonitor Monitor = new SimRunMonitor();
             public readonly List<string> SetupNotes = new List<string>();
         }
@@ -191,7 +193,8 @@ namespace VcMcp
                 Id = "run-" + DateTime.Now.ToString("HHmmss"),
                 StopMessage = string.IsNullOrEmpty(pattern) ? null : new Regex(pattern, RegexOptions.IgnoreCase),
                 StopWhen = Str(a, "stop_when"),
-                Args = a
+                Args = a,
+                Acceptance = detectCollisions
             };
             double speed = Math.Max(0.01, Math.Min(1000, Num(a, "speed_factor") ?? (recording ? 1 : detectCollisions ? 5 : 20)));
             double? warmup = Num(a, "warmup_s");
@@ -216,6 +219,7 @@ namespace VcMcp
                     // collision check as in a blocking run; the report comes with the result (vc_simulation_status)
                     if (detectCollisions)
                         run.Collisions = CollisionCheck.Setup(a, World, simulation, run.Monitor, run.SetupNotes, stopOnCollision);
+                    run.Joints = JointLimitWatch.Start(simulation, run.Monitor, detectCollisions);
                     StatusBarStart("MCP: background run to t=" + Seconds(run.Target) + " s");
                     StartSimulation(run.Target);
                 }
@@ -223,6 +227,7 @@ namespace VcMcp
                 {
                     StopRunExtras(run.Extras, null);
                     run.Collisions?.Dispose();
+                    run.Joints?.Stop();
                     sim.SpeedFactor = run.PreviousSpeed;
                     throw;
                 }
@@ -261,7 +266,7 @@ namespace VcMcp
                     else if (run.Collisions != null && run.Collisions.StopOnCollision && run.Monitor.HasCollision)
                         reason = "Stopped at the first collision (stop_on_collision): " + run.Monitor.FirstCollision();
                     else if (!sim.IsSimulationRunning && run.Watch.Elapsed.TotalSeconds > 1.5)
-                        reason = "The simulation stopped (paused in VC, Halt statement, error or joint limit)";
+                        reason = StopCause(App.Simulation, run.Monitor, run.MessageCount);
                     if (reason == null && run.StopMessage != null)
                     {
                         var msgs = IoC.Get<IMessageService>().Messages;
@@ -322,6 +327,8 @@ namespace VcMcp
                 run.Collisions.Report(r, notes);
                 run.Collisions.Dispose();
             }
+            run.Joints?.Stop();
+            ReportJointLimits(r, run.Monitor, run.Joints, run.Acceptance, notes);
             r["new_messages"] = RunMessages(run.Args ?? new JObject(), run.MessageCount, notes);
             if (notes.Count > 0) r["notes"] = new JArray(notes);
             try { r["statistics"] = PythonRunner.Call("statistics", new JObject())["statistics"]; }

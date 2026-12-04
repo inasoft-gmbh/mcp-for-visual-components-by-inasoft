@@ -377,12 +377,19 @@ namespace VcMcp
                 "target the grasp point on top of the part (the station's product frame + part_height_mm) and the approach point " +
                 "(+ approach_mm), tool pointing down, with VC's inverse kinematics and the robot's tool (default: its last tool " +
                 "frame, e.g. the gripper TCP). Reports reachable, joint margin and horizontal distance; a hint says what to change. " +
+                "Then the TRANSFER from each target to the next one in the list (pick -> place) is sampled with the motion type the " +
+                "robot's Pick And Place controller uses (LinkDefaults::ApproachMotion; LIN = straight line in space, PTP = turn about J1): " +
+                "reach, joint flips, the robot's coupled joint limits (palletizers: J3 depends on J2) at every sample and whether a " +
+                "straight line runs through the robot near J1. transfers_ok=false means the run will fail or move impossibly. " +
                 "Use it after arranging a cell instead of waiting for 'out of reach' in a run.",
                 Schema(
                     Prop("component", "string", "Name of the robot", true),
-                    Prop("targets", "array", "Stations or components the robot picks from / places to", true),
+                    Prop("targets", "array", "Stations or components the robot picks from / places to, in the order it visits them", true),
                     Prop("part_height_mm", "number", "Height of the part on the station (default 200; see size_mm of vc_get_component)"),
-                    Prop("approach_mm", "number", "Approach distance above the part (default 100, as the Pick And Place controller)"),
+                    Prop("approach_mm", "number", "Approach distance above the part (default: the Pick And Place controller's approach, else 100)"),
+                    Prop("transfer_motion", "string", "PTP or LIN (default: the controller's ApproachMotion, else PTP)", false, "PTP", "LIN"),
+                    Prop("check_transfer", "boolean", "Check the transfers between the targets (default true)"),
+                    Prop("transfer_samples", "integer", "Samples per transfer (default 40)"),
                     Prop("tool", "string", "Tool frame name (default: the robot's last tool frame)"))));
 
             tools.Add(LibTool("vc_robot_placement", "robot_placement", false,
@@ -443,8 +450,12 @@ namespace VcMcp
                 "resources (human, human_anna, mobile_robot or a file path) and connects them to a controller's Resources interface; " +
                 "remove disconnects a resource (delete=true also deletes it); robot_stand makes a Pick And Place Transport Controller " +
                 "the floor stand of its robot (the catalog version is an upside-down ceiling frame): round pedestal of pedestal_height, " +
-                "Configuration Automatic, AutoHoming off, stand upright at x/y/rz, the robot on top in its standard pose (J3=90, tool " +
-                "pointing down; home=false keeps the pose) and a warning when a generic robot's Reach is too small. Connect processes to the controller with vc_transport_link.",
+                "Configuration Automatic, stand upright at x/y/rz, the robot on top in its standard pose (6 axes: J3=90, tool pointing " +
+                "down; 4-axis palletizer: all joints 0 inside its coupled limits; home=false keeps the pose), Track::RobotJointsOnMove " +
+                "with one value per joint, ApproachMotion=PTP and approach height >= 300 mm (the catalog drives the whole transfer " +
+                "LINEARLY, which runs through the robot when pick and place are on different sides), AutoHoming on for 6 axes and " +
+                "off for 4-axis palletizers, and a warning when a generic robot's Reach is too small. Connect processes to the " +
+                "controller with vc_transport_link, then check with vc_check_reach.",
                 Schema(
                     Prop("action", "string", "list (default) | create_controller | add | remove | robot_stand", false, "list", "create_controller", "add", "remove", "robot_stand"),
                     Prop("robot", "string", "robot_stand: robot component"),
@@ -458,7 +469,9 @@ namespace VcMcp
                     Prop("home", "string", "robot_stand: start/home pose of a 6-axis robot: standard (forearm horizontal), retracted (arm folded " +
                          "back, default with station - keeps the arm out of the machine while it works) or false to keep the pose. AutoHoming " +
                          "returns to it after every transport."),
-                    Prop("auto_homing", "boolean", "robot_stand: return to the home pose after each transport (default true)"),
+                    Prop("auto_homing", "boolean", "robot_stand: return to the home pose after each transport (default: true, false for a 4-axis palletizer)"),
+                    Prop("approach_motion", "string", "robot_stand: motion to the approach point = the transfer between stations (default PTP)", false, "PTP", "LIN"),
+                    Prop("approach_mm", "number", "robot_stand: approach height above pick and place (default 300; never lowered)"),
                     Prop("pedestal_diameter", "number", "robot_stand: stand diameter in mm (default: 1.3 x the robot's base, at least the current one)"),
                     Prop("controller", "string", "add/remove/robot_stand: transport controller component"),
                     Prop("model", "string", "create_controller: human_controller (default), mobile_robot_controller or a .vcmx path"),

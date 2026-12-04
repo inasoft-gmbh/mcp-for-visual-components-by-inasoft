@@ -292,6 +292,7 @@ namespace VcMcp
             AddPhysicsTools(tools);
             AddStudyTools(tools);
             AddBatchTools(tools);
+            AddMotionLogTools(tools);
             AddUndoSupport(tools);
             registeredTools = tools;
             return tools;
@@ -542,7 +543,7 @@ namespace VcMcp
             "vc_views", "vc_layers", "vc_screenshot", "vc_run_python", "vc_execute_command", "vc_undo", "vc_save_layout",
             "vc_export", "vc_new_layout", "vc_load_layout", "vc_drawing", "vc_statistics_dashboard", "vc_connectivity",
             "vc_batch", "vc_save_component", "vc_bom", "vc_robot_set_joints", "vc_robot_move_to", "vc_physics_stats", "vc_recorder",
-            "vc_script_eval", "vc_export_animation"
+            "vc_script_eval", "vc_export_animation", "vc_robot_motion_log"
         };
 
         /// <summary>

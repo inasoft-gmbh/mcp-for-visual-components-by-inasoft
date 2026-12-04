@@ -134,7 +134,9 @@ namespace VcMcp
                          "changes made since then while stopped at t > 0 are lost (the server warns). Order: reset, change, start without reset."),
                     Prop("speed_factor", "number", "Speed during the run (default 20 = 20 times real time; with collision check 5; with recording 1). Afterwards the previous value applies again."),
                     Prop("warmup_s", "number", "Warm-up time in seconds for this run (statistics start after it); afterwards the previous value applies again"),
-                    Prop("detect_collisions", "boolean", "Use it for the FINAL check once the layout runs (it slows the run down): true: report collisions of the robots (or of the components named in collision_components) with all other components " +
+                    Prop("detect_collisions", "boolean", "Use it for the FINAL check once the layout runs (it slows the run down). This is the acceptance run: VC's joint limit " +
+                                                         "value test is switched on for it (VC has it off by default), exceeded joint limits come back as errors, and " +
+                                                         "acceptance_passed is true only without collisions and joint limit errors. true: report collisions of the robots (or of the components named in collision_components) with all other components " +
                                                          "(exact geometry, not bounding boxes; hidden nodes, features and geometry are ignored). One entry per component pair with the parts in contact " +
                                                          "(Component/Node/Feature) with each part pair's own time ranges, and the number of hits. Uses the collision events of VC " +
                                                          "plus a check about every 0.1 s real time (0.5 s with background=true). VC's collision detection is switched on for the run if it is off. " +
@@ -820,7 +822,13 @@ namespace VcMcp
 
         private static ToolResult SimulationRun(JObject a, int timeout)
         {
-            if (Bool(a, "background")) return StartBackgroundRun(a, timeout);
+            return SimulationRunCore(a, timeout, null);
+        }
+
+        /// <summary>The blocking run; motionLog (vc_robot_motion_log) records the robots' joints during it.</summary>
+        private static ToolResult SimulationRunCore(JObject a, int timeout, MotionLog motionLog)
+        {
+            if (motionLog == null && Bool(a, "background")) return StartBackgroundRun(a, timeout);
             lock (BackgroundSync)
             {
                 if (backgroundRun != null && backgroundRun.State == "running")
@@ -845,26 +853,10 @@ namespace VcMcp
             CollisionCheck collisions = null;
             ISimWorld world = null;
             ISimulation simulation = null;
-            JointLimitTests jointTests = JointLimitTests.None;
-            bool jointSubscribed = false, speedChanged = false, runStarted = false;
+            JointLimitWatch jointWatch = null;
+            bool speedChanged = false, runStarted = false;
             RunExtras extras = null;
             double? previousWarmup = null;
-
-            // VC raises this when a joint limit test fails (only if joint limit tests are enabled). Possibly on the simulation thread.
-            EventHandler<JointLimitExceededEventArgs> onJointLimit = (s, e) =>
-            {
-                try
-                {
-                    IJoint joint = e.Joint;
-                    string component = null;
-                    try { component = joint.Controller.Node.Component.Name; } catch (Exception) { }
-                    monitor.AddJointLimit(component, joint != null ? joint.Name : "?", e.FailedTest.ToString(), e.Value, e.LimitValue,
-                        SafeElapsed(simulation));
-                }
-                catch (Exception)
-                {
-                }
-            };
 
             double target = 0, startTime = 0;
             int messageCount = 0;
@@ -904,9 +896,9 @@ namespace VcMcp
                         simulation.WarmupTime = Math.Max(0, warmup.Value);
                     }
 
-                    jointTests = simulation.JointLimitTests;
-                    simulation.JointLimitExceeded += onJointLimit;
-                    jointSubscribed = true;
+                    // VC raises an event when a joint limit test fails; an acceptance run (detect_collisions) switches the value test on
+                    jointWatch = JointLimitWatch.Start(simulation, monitor, detectCollisions);
+                    motionLog?.Start(simulation);
 
                     if (detectCollisions)
                         collisions = CollisionCheck.Setup(a, world, simulation, monitor, notes, stopOnCollision);
@@ -949,7 +941,7 @@ namespace VcMcp
                         }
                         if (!running && watch.Elapsed.TotalSeconds > 1.5)
                         {
-                            stopReason = "The simulation stopped by itself (e.g. Halt statement, error, joint limit or collision stop)";
+                            stopReason = VcDispatcher.Invoke(() => StopCause(simulation, monitor, messageCount), timeout);
                             break;
                         }
                         if (watch.Elapsed.TotalSeconds > maxWait)
@@ -983,10 +975,8 @@ namespace VcMcp
                     StopRunExtras(extras, r);
                     r["new_messages"] = RunMessages(a, messageCount, notes);
                     if (collisions != null) collisions.Report(r, notes);
-                    if (jointTests != JointLimitTests.None || monitor.HasJointLimits)
-                        r["joint_limits_exceeded"] = monitor.JointLimitList();
-                    else
-                        notes.Add("Joint limit tests are off in VC, so exceeded joint limits are not reported (enable them with vc_simulation_settings joint_limit_tests).");
+                    ReportJointLimits(r, monitor, jointWatch, detectCollisions, notes);
+                    motionLog?.Report(r);
                     if (notes.Count > 0) r["notes"] = new JArray(notes);
                     try
                     {
@@ -1011,7 +1001,8 @@ namespace VcMcp
                         StopRunExtras(extras, null);
                         if (simulation != null)
                         {
-                            if (jointSubscribed) simulation.JointLimitExceeded -= onJointLimit;
+                            jointWatch?.Stop();
+                            motionLog?.Stop();
                             if (previousWarmup.HasValue) simulation.WarmupTime = previousWarmup.Value;
                             if (speedChanged) sim.SpeedFactor = previousSpeed;
                             if (runStarted)

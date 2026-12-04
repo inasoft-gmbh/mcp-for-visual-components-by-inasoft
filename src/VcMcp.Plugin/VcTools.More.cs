@@ -157,14 +157,19 @@ namespace VcMcp
                 "process to the next. controller: 'interpolating' (direct movement, default), 'conveyor' or the name of a " +
                 "transport controller component (e.g. Human Transport Controller, Pick And Place Transport Controller). Without " +
                 "flow_group the link is created in the flow groups whose flow steps have the source right before the destination " +
-                "(set the flow steps first with vc_process_flow); flow_group='*' creates it in all groups.",
+                "(set the flow steps first with vc_process_flow); flow_group='*' creates it in all groups. A robot link (Pick And " +
+                "Place controller) drives the WHOLE transfer with its ApproachMotion: LIN between stations on different sides of " +
+                "the robot runs through the robot, so create robot links with approach_motion=PTP (warnings say so). A conveyor " +
+                "link warns when conveyors lie physically between the two processes.",
                 Schema(
                     Prop("action", "string", "list | create | delete", true, "list", "create", "delete"),
                     Prop("from", "string", "Source component"),
                     Prop("to", "string", "Target component"),
                     Prop("flow_group", "string", "Flow group (default: the groups whose flow uses this step; '*' = all)"),
                     Prop("controller", "string", "Kind or name of the transport controller"),
-                    Prop("transport_time", "number", "Transport time in seconds (interpolating)"))));
+                    Prop("transport_time", "number", "Transport time in seconds (interpolating)"),
+                    Prop("approach_motion", "string", "Robot link: PTP or LIN for the move to the approach point (= the transfer)", false, "PTP", "LIN"),
+                    Prop("approach_mm", "number", "Robot link: approach height above pick and place in mm (e.g. 300)"))));
 
             tools.Add(LibTool("vc_product_creator", "product_creator", false,
                 "Reads or sets what a Process Modeling feeder creates: product type, interval in seconds, quantity.",

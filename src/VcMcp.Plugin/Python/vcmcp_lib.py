@@ -8,6 +8,8 @@
 # The plugin calls them via PythonRunner.Call(name, args).
 import vcCore as vc
 import vcBehaviors as vb
+import math
+import re as _re
 
 
 def _app():
@@ -282,8 +284,137 @@ def _robot(name):
 
 
 def _joints(ctrl):
-    return [{"index": i, "name": j.Name, "value": _r(j.CurrentValue), "min": j.MinValue, "max": j.MaxValue}
-            for i, j in enumerate(ctrl.Joints)]
+    joints = list(ctrl.Joints)
+    q = [j.CurrentValue for j in joints]
+    lo, hi = _joint_limits(joints, q)
+    out = []
+    for i, j in enumerate(joints):
+        d = {"index": i, "name": j.Name, "value": _r(q[i]), "min": _r(lo[i]), "max": _r(hi[i])}
+        for key, raw in (("min_expression", j.MinValue), ("max_expression", j.MaxValue)):
+            if not _is_number(raw):
+                d[key] = str(raw)        # coupled limit: the value above is for the current joint values
+        out.append(d)
+    return out
+
+
+# ---------------------------------------------------------------- Joint limits as expressions
+#
+# Palletizers and other parallelogram robots have coupled limits: the limit of J3 depends on J2, e.g.
+# MinValue = "max(J2-65,-20)". vcJoint.MinValue then is that text, not a number; float() fails on it.
+
+_LIMIT_FUNCS = {"min": min, "max": max, "abs": abs, "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos,
+                "tan": math.tan, "asin": math.asin, "acos": math.acos, "atan": math.atan, "atan2": math.atan2,
+                "floor": math.floor, "ceil": math.ceil, "round": round, "pow": pow, "exp": math.exp,
+                "log": math.log, "log10": math.log10, "mod": math.fmod}
+_LIMIT_CODE = {}
+
+
+def _is_number(v):
+    if isinstance(v, (int, float)):
+        return True
+    try:
+        float(str(v).strip())
+        return True
+    except ValueError:
+        return False
+
+
+def _limit_env(joints, q):
+    """Names a limit expression may use: the joint names and J1..Jn (by position), with the values q."""
+    env = dict(_LIMIT_FUNCS)
+    for i, (j, v) in enumerate(zip(joints, q)):
+        env["J%d" % (i + 1)] = float(v)
+        try:
+            env[j.Name] = float(v)
+        except Exception:
+            pass
+    return env
+
+
+def _limit_value(raw, env):
+    """A joint limit: a number or a VC expression such as 'max(J2-65,-20)'. Raises ValueError for an expression
+    it cannot evaluate (unknown name, VC's 'c ? a : b')."""
+    if isinstance(raw, (int, float)):
+        return float(raw)
+    s = str(raw).strip()
+    try:
+        return float(s)
+    except ValueError:
+        pass
+    code = _LIMIT_CODE.get(s)
+    if code is None:
+        if "?" in s or "__" in s or _re.search(r"[^A-Za-z0-9_.,+\-*/() ]", s):
+            raise ValueError("joint limit expression %r is not supported" % s)
+        code = _LIMIT_CODE[s] = compile(s, "<joint limit>", "eval")
+    for name in code.co_names:
+        if name not in env:
+            raise ValueError("joint limit expression %r uses unknown name %r" % (s, name))
+    return float(eval(code, {"__builtins__": {}}, env))
+
+
+def _joint_limits(joints, q):
+    """Lower and upper limit of every joint at the joint values q (coupled limits evaluated there). A limit that
+    cannot be evaluated counts as -/+ 360 so that it never blocks a check by mistake."""
+    joints = list(joints)
+    env = _limit_env(joints, q)
+    lo, hi = [], []
+    for j in joints:
+        for raw, out, dflt in ((j.MinValue, lo, -360.0), (j.MaxValue, hi, 360.0)):
+            try:
+                out.append(_limit_value(raw, env))
+            except (ValueError, TypeError, ZeroDivisionError, OverflowError):
+                out.append(dflt)
+    return lo, hi
+
+
+def _static_limits(joints):
+    """Envelope of the limits over the whole range: a coupled limit is evaluated at the corners of the joints it
+    depends on (min/max of linear terms take their extremes there). For sampling and margins, not for checks."""
+    joints = list(joints)
+    n = len(joints)
+    lo, hi = [-360.0] * n, [360.0] * n
+    for k, j in enumerate(joints):
+        for raw, which in ((j.MinValue, 0), (j.MaxValue, 1)):
+            if _is_number(raw):
+                (lo if which == 0 else hi)[k] = float(raw)
+    for _ in range(2):                       # a second pass when a coupled limit depends on another coupled one
+        for k, j in enumerate(joints):
+            for raw, which in ((j.MinValue, 0), (j.MaxValue, 1)):
+                if _is_number(raw):
+                    continue
+                code = _LIMIT_CODE.get(str(raw).strip())
+                try:
+                    _limit_value(raw, _limit_env(joints, [0.0] * n))
+                    code = _LIMIT_CODE.get(str(raw).strip())
+                except Exception:
+                    continue
+                deps = [i for i, jj in enumerate(joints) if i != k and (("J%d" % (i + 1)) in code.co_names or jj.Name in code.co_names)]
+                vals = []
+                for mask in range(1 << len(deps)):
+                    q = [0.0] * n
+                    for b, i in enumerate(deps):
+                        q[i] = hi[i] if mask >> b & 1 else lo[i]
+                    try:
+                        vals.append(_limit_value(raw, _limit_env(joints, q)))
+                    except Exception:
+                        pass
+                if vals:
+                    if which == 0:
+                        lo[k] = min(vals)
+                    else:
+                        hi[k] = max(vals)
+    return lo, hi
+
+
+def _limit_violations(joints, q, tol=1e-6):
+    """Joints outside their (coupled) limits at q: [{joint, value, min, max}]."""
+    joints = list(joints)
+    lo, hi = _joint_limits(joints, q)
+    out = []
+    for j, v, l, h in zip(joints, q, lo, hi):
+        if v < l - tol or v > h + tol:
+            out.append({"joint": j.Name, "value": _r(v), "min": _r(l), "max": _r(h)})
+    return out
 
 
 def _statement(s):
@@ -1138,7 +1269,7 @@ def transport_link(a):
                                  "(vc_process_flow) or give flow_group (or '*' for all groups). Flow groups: %s" % (
                                      src.Component.Name, dst.Component.Name,
                                      ["%s %s" % (g.Name, _flow_steps(pc, g)) for g in all_groups]))
-        made = []
+        made, warnings = [], []
         for g in groups:
             exists = next((l for l in ts.Links if l.Source == src and l.Destination == dst and l.SupportedGroup == g), None)
             l = exists or ts.createTransportLink(src, dst, ctrl, g)
@@ -1146,8 +1277,25 @@ def transport_link(a):
                 for p in l.Properties:
                     if p.Name == "TransportTime":
                         p.Value = float(a["transport_time"])
+            props = {p.Name: p for p in l.Properties}
+            if a.get("approach_motion") and "ApproachMotion" in props:
+                props["ApproachMotion"].Value = str(a["approach_motion"]).upper()
+            if a.get("approach_mm") is not None:
+                for key in ("PickApproach", "PlaceApproach"):
+                    if key in props:
+                        v = props[key].Value
+                        props[key].Value = vc.vcVector.new(v.X, v.Y, float(a["approach_mm"]))
             made.append(_link_desc(l))
-        return {"created": made}
+            warn = _pnp_transfer_warning(l)
+            if warn:
+                warnings.append(warn)
+        out = {"created": made}
+        if warnings:
+            out["warnings"] = warnings
+        between = _conveyors_between(ts, src, dst, ctrl)
+        if between:
+            out.setdefault("warnings", []).append(between)
+        return out
     if action == "delete":
         src, dst = _tnode(ts, a.get("from")), _tnode(ts, a.get("to"))
         n = 0
@@ -3675,8 +3823,7 @@ class _Checker(object):
     def __init__(self, ctrl, dets, clearance, step_deg):
         self.J = list(ctrl.Joints)
         self.n = len(self.J)
-        self.lo = [float(j.MinValue) for j in self.J]
-        self.hi = [float(j.MaxValue) for j in self.J]
+        self.lo, self.hi = _static_limits(self.J)     # envelope (coupled limits); in_limits checks exactly
         self.dets = dets
         self.tol = float(clearance or 0)
         self.step = max(0.1, float(step_deg or 1.0))
@@ -3698,7 +3845,8 @@ class _Checker(object):
         return None
 
     def in_limits(self, q):
-        return all(l - 1e-6 <= v <= h + 1e-6 for v, l, h in zip(q, self.lo, self.hi))
+        lo, hi = _joint_limits(self.J, q)
+        return all(l - 1e-6 <= v <= h + 1e-6 for v, l, h in zip(q, lo, hi))
 
     def edge_free(self, a, b):
         """Straight line in joint space (= a joint motion) sampled at step_deg, midpoints first so that blocked
@@ -4842,9 +4990,16 @@ def pm_resources(a):
             rz = float(a.get("rz") or 0)
         # AutoHoming on: after each transport the robot returns to the joint values it had at the start of the run (the
         # standard pose set below), so it leaves the machine before the door closes. Without it the arm stays at the last
-        # place position, e.g. inside a lathe.
+        # place position, e.g. inside a lathe. A palletizer (4 axes) only swings J1 back and forth after every part with
+        # it, so there it is off unless asked for.
+        try:
+            n_joints = len(list(_robot(robot.Name)[1].Joints))
+        except Exception:
+            n_joints = 6
+        homing = a.get("auto_homing")
+        homing = (n_joints != 4) if homing is None else homing is not False
         settings = {"Looks": a.get("looks") or "Round", "PedestalHeight": height, "Configuration": "Automatic",
-                    "AutoHoming::Enabled": a.get("auto_homing", True) is not False}
+                    "AutoHoming::Enabled": homing}
         applied = {}
         for k, v in settings.items():
             p = _find_prop(ctrl, k)
@@ -4889,6 +5044,20 @@ def pm_resources(a):
             style = home if isinstance(home, str) else ("retracted" if placed_by else "standard")
             out["home_pose"] = _home_pose(robot, style)
             out["home_pose"]["style"] = style
+        # the stand's script moves the robot to Track::RobotJointsOnMove; the catalog value has 6 entries
+        try:
+            q = [j.CurrentValue for j in _robot(robot.Name)[1].Joints]
+            pj = _find_prop(ctrl, "Track::RobotJointsOnMove")
+            if pj is not None:
+                pj.Value = ",".join("%g" % round(v, 3) for v in q)
+                applied["Track::RobotJointsOnMove"] = pj.Value
+        except Exception:
+            pass
+        motion = _set_pnp_motion(ctrl, a.get("approach_motion") or "PTP",
+                                 float(a.get("approach_mm") if a.get("approach_mm") is not None else 300))
+        applied.update(motion["applied"])
+        if motion.get("links"):
+            out["links_updated"] = motion["links"]
         warn = _reach_warning(robot)
         if warn:
             out["warning"] = warn
@@ -4913,6 +5082,88 @@ def pm_resources(a):
         w.LayoutModified = True
         return {"controller": ctrl_info(ctrl), "disconnected": done, "deleted": bool(a.get("delete"))}
     raise ValueError("Unknown action. Allowed: list, create_controller, add, remove")
+
+
+def _set_pnp_motion(ctrl, motion=None, approach_mm=None):
+    """Motion of a Pick And Place Transport Controller: LinkDefaults::ApproachMotion (PTP or LIN; it is the motion of
+    the WHOLE move to the approach point, i.e. the transfer from the previous station, not only the last bit) and the
+    approach height (Pick/PlaceApproach Z, only raised, never lowered). The same on its existing transport links."""
+    applied, links = {}, []
+    if motion is not None:
+        motion = str(motion).upper()
+        if motion not in ("PTP", "LIN"):
+            raise ValueError("approach_motion must be PTP or LIN.")
+
+    def set_on(get, prefix, out):
+        if motion is not None:
+            p = get(prefix + "ApproachMotion")
+            if p is not None and str(p.Value).upper() != motion:
+                p.Value = motion
+                out[prefix + "ApproachMotion"] = motion
+        if approach_mm is not None:
+            for key in ("PickApproach", "PlaceApproach"):
+                p = get(prefix + key)
+                if p is None:
+                    continue
+                v = p.Value
+                try:
+                    if abs(float(v.Z)) < approach_mm:
+                        p.Value = vc.vcVector.new(v.X, v.Y, float(approach_mm))
+                        out[prefix + key] = [_r(v.X), _r(v.Y), float(approach_mm)]
+                except Exception:
+                    pass
+
+    set_on(lambda n: _find_prop(ctrl, n), "LinkDefaults::", applied)
+    try:
+        for l in _world().ProcessController.TransportSystem.Links:
+            try:
+                comp = l.Implementer.Component
+            except Exception:
+                comp = None
+            if comp is None or comp.Name != ctrl.Name:
+                continue
+            props = {p.Name: p for p in l.Properties}
+            changed = {}
+            set_on(lambda n: props.get(n), "", changed)
+            if changed:
+                links.append({"from": l.Source.Component.Name, "to": l.Destination.Component.Name, "set": changed})
+    except Exception:
+        pass
+    return {"applied": applied, "links": links}
+
+
+def _pnp_transfer_warning(link):
+    """Warning for a robot transport link that drives the transfer linearly between stations on different sides of
+    the robot: the straight line can run through the robot itself (no error in VC unless joint limit tests are on)."""
+    props = {p.Name: p.Value for p in link.Properties}
+    if str(props.get("ApproachMotion", "")).upper() != "LIN":
+        return None
+    try:
+        ctrl_comp = link.Implementer.Component
+        robot = next((x for i in _interfaces(ctrl_comp) if not isinstance(i, vb.vcOneToManyInterface)
+                      for x in [getattr(i, "ConnectedComponent", None)] if x is not None and _robot_or_none(x)), None)
+        if robot is None:
+            return None
+        rp = robot.WorldPositionMatrix.P
+        ang = []
+        for comp in (link.Source.Component, link.Destination.Component):
+            fp = _product_frame_world(comp)[0].P
+            ang.append(math.degrees(math.atan2(fp.Y - rp.Y, fp.X - rp.X)))
+        swing = abs((ang[1] - ang[0] + 180.0) % 360.0 - 180.0)
+    except Exception:
+        return None
+    if swing <= 90.0:
+        return None
+    return ("Transfer is driven linearly (ApproachMotion=LIN): %s and %s are %.0f deg apart around %s's J1, so the straight "
+            "line can run through the robot. Use ApproachMotion=PTP (approach_motion=PTP) and check with vc_check_reach."
+            % (link.Source.Component.Name, link.Destination.Component.Name, swing, robot.Name))
+
+
+def _robot_or_none(c):
+    try:
+        return _robot(c.Name)[1]
+    except Exception:
+        return None
 
 
 MIN_GENERIC_REACH = 1400   # below this the Generic Articulated Robot looks folded: joint bodies keep their size, arms shrink
@@ -4945,12 +5196,12 @@ def _home_pose(robot, style="standard"):
         return {"set": False, "reason": "no robot controller"}
     joints = list(ctrl.Joints)
     if len(joints) != 6:
-        return {"set": False, "reason": "not a 6-axis robot"}
+        return _home_pose_other(robot, ctrl, joints)
     old = [j.CurrentValue for j in joints]
     j2, j3 = (-40.0, 130.0) if style == "retracted" else (0.0, 90.0)
     for j5 in (90.0, -90.0):
         vals = [0.0, j2, j3, 0.0, j5, 0.0]
-        if any(v < float(j.MinValue) or v > float(j.MaxValue) for v, j in zip(vals, joints)):
+        if _limit_violations(joints, vals):
             continue
         for j, v in zip(joints, vals):
             j.CurrentValue = v
@@ -4964,6 +5215,29 @@ def _home_pose(robot, style="standard"):
         j.CurrentValue = v
     robot.update()
     return {"set": False, "reason": "no standard pose with the tool pointing down"}
+
+
+def _home_pose_other(robot, ctrl, joints):
+    """Home pose of a robot that is not a 6-axis arm (palletizer with 4 axes, SCARA ...): all joints 0 where that is
+    inside the (coupled) limits, otherwise the middle of the range; with a 4-axis palletizer the parallelogram keeps
+    the flange pointing down."""
+    lo, hi = _static_limits(joints)
+    vals = [0.0 if l <= 0.0 <= h else (l + h) / 2.0 for l, h in zip(lo, hi)]
+    for _ in range(3):                         # coupled limits: move into the range at these values
+        clo, chi = _joint_limits(joints, vals)
+        vals = [min(max(v, l), h) for v, l, h in zip(vals, clo, chi)]
+    if _limit_violations(joints, vals):
+        return {"set": False, "reason": "no pose inside the coupled joint limits found"}
+    for j, v in zip(joints, vals):
+        j.CurrentValue = v
+    robot.update()
+    out = {"set": True, "joints": [_r(v) for v in vals]}
+    try:
+        f = ctrl.FlangeNode.WorldPositionMatrix
+        out["tool_down"] = f.A.Z < -0.9
+    except Exception:
+        pass
+    return out
 
 
 # ---------------------------------------------------------------- Process Modeling diagnosis
@@ -4986,6 +5260,68 @@ def _in_connected(c):
             except Exception:
                 return False, i.Name
     return None, None
+
+
+def _is_conveyor(c):
+    """A classic conveyor: a path behaviour (one-way/two-way path) between an input and an output interface."""
+    try:
+        for b in c.Behaviors:
+            t = (str(b.Type) + " " + type(b).__name__).upper()
+            if "PATH" in t and "PATHWAY" not in t:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _flow_interface(c, out):
+    """The one-to-one flow interface of a component: output (OutInterface, Output...) or input, or None."""
+    for i in _interfaces(c):
+        if isinstance(i, vb.vcOneToManyInterface):
+            continue
+        n = i.Name.lower()
+        if out and (n.startswith("out") or "outinterface" in n or "output" in n):
+            return i
+        if not out and (n.startswith("in") or "ininterface" in n or "input" in n) and not n.startswith("out"):
+            return i
+    return None
+
+
+def _next_in_flow(c):
+    i = _flow_interface(c, True)
+    try:
+        return i.ConnectedComponent if i is not None else None
+    except Exception:
+        return None
+
+
+def _conveyors_between(ts, src, dst, ctrl):
+    """A conveyor transport link whose source feeds physically onto conveyors that end at the destination: the
+    products travel on those conveyors, not through the link (seen: the destination took one product and hung)."""
+    try:
+        kind = (type(ctrl).__name__ + " " + str(getattr(ctrl, "Name", ""))).lower()
+    except Exception:
+        kind = ""
+    if "conveyor" not in kind:
+        return None
+    chain, c = [], src.Component
+    for _ in range(30):
+        c = _next_in_flow(c)
+        if c is None:
+            return None
+        if c.Name == dst.Component.Name:
+            break
+        if not _is_conveyor(c):
+            return None
+        chain.append(c.Name)
+    else:
+        return None
+    if not chain:
+        return None
+    return ("%d conveyor(s) lie physically between %s and %s (%s) but are not part of this link: the products run on them "
+            "and arrive at %s's input, not through the link. With %s plugged to the conveyor end, set its TransportIn "
+            "Source to 'From Container' and drop the link." % (len(chain), src.Component.Name, dst.Component.Name,
+                                                                 ", ".join(chain), dst.Component.Name, dst.Component.Name))
 
 
 def flow_diagnose(a):
@@ -5172,6 +5508,48 @@ def flow_diagnose(a):
                   % (robot.Name, int(((cp.X - rp.X) ** 2 + (cp.Y - rp.Y) ** 2) ** 0.5), c.Name),
                   "vc_set_transform %s to the robot position (or move the robot onto it)." % c.Name)
 
+    # robot links that drive the transfer linearly across the robot
+    for l in links:
+        warn = _pnp_transfer_warning(l)
+        if warn:
+            issue("warning", "%s -> %s" % (l.Source.Component.Name, l.Destination.Component.Name), warn,
+                  "vc_pm_resources action=robot_stand ... approach_motion=PTP, then vc_check_reach")
+
+    # conveyors in the product flow whose end is open: what reaches the end is removed without a message
+    conveyors = [c for c in w.Components if _is_conveyor(c)]
+    for c in conveyors:
+        out_if, in_if = _flow_interface(c, True), _flow_interface(c, False)
+        if out_if is None or in_if is None:
+            continue
+        try:
+            fed = in_if.ConnectedComponent is not None
+            open_end = out_if.ConnectedComponent is None
+        except Exception:
+            continue
+        if fed and open_end:
+            issue("warning", c.Name, "Conveyor %s gets products (its %s is connected) but its %s is open: products that reach "
+                  "its end leave the layout without a message." % (c.Name, in_if.Name, out_if.Name),
+                  "vc_connect component_a=%s component_b=<next conveyor or process> (OutInterface to its InInterface); "
+                  "after changing ports or interfaces of a component, check its connections again." % c.Name)
+
+    # a process plugged to a conveyor end that still waits for a transport link
+    for c, ex in executors:
+        in_if = _flow_interface(c, False)
+        try:
+            up = in_if.ConnectedComponent if in_if is not None else None
+        except Exception:
+            up = None
+        if up is None or not _is_conveyor(up):
+            continue
+        for p in ex.Processes:
+            tin = first_transport_in(p)
+            if tin is not None and _prop_value(tin, "Source") == "From Previous Process":
+                issue("warning", "%s.%s" % (c.Name, p.Name),
+                      "%s is plugged to the end of conveyor %s, but its TransportIn takes products 'From Previous Process' "
+                      "(transport link). Typical result: it takes one product and then waits." % (c.Name, up.Name),
+                      "Set the TransportIn Source of %s to 'From Container' (vc_process_edit) so that it takes what the "
+                      "conveyor brings." % p.Name)
+
     # transport controllers that are not used by a link, or whose robot mount is empty
     linked = set()
     for l in links:
@@ -5223,6 +5601,19 @@ def flow_diagnose(a):
             if d.get("parts_entered") == 0 and d.get("current_statement", "").endswith("TransportIn"):
                 d["note"] = "has not received any product yet"
             states.append(d)
+    if sim_time > 0:
+        balance = _product_balance(w)
+        lost = [b for b in balance if b["missing"] > 0]
+        for b in lost:
+            issue("warning", b["component"], "%d product(s) disappeared in %s: entered %d = exited %d + current %d + %d missing."
+                  % (b["missing"], b["component"], b["entered"], b["exited"], b["current"], b["missing"]),
+                  "Products leave the flow here without a sink, e.g. at an open conveyor end or a deleted container.")
+        if balance:
+            out_balance = balance
+        else:
+            out_balance = None
+    else:
+        out_balance = None
     errors = []
     try:
         for m in list(_app().MessageService.Messages)[-60:]:
@@ -5240,12 +5631,50 @@ def flow_diagnose(a):
                                 "controller": getattr(l.Implementer, "Name", None)} for l in links]}
     if states:
         out["processes_now"] = states
+    if out_balance:
+        out["product_balance"] = out_balance
     if errors:
         out["recent_errors"] = errors[-10:]
         out["recent_errors_note"] = "Errors from the Output panel; they can also come from earlier runs."
     if not issues:
         out["note"] = "No configuration problem found." + (" See processes_now for what each process is doing." if states else
                                                           " Run the simulation (vc_simulation_run) and call this again to see the runtime state.")
+    return out
+
+
+def _is_sink(c):
+    if "sink" in c.Name.lower():
+        return True
+    try:
+        for b in c.Behaviors:
+            if "SINK" in str(b.Type).upper() or "Sink" in type(b).__name__:
+                return True
+            if "PROCESS_EXECUTOR" in str(b.Type):
+                for p in b.Processes:
+                    if any(n in type(st).__name__ for st in p.Statements for n in ("Sink", "Remove", "Delete")):
+                        return True
+    except Exception:
+        pass
+    return False
+
+
+def _product_balance(w):
+    """Products per component from the statistics: entered = exited + current, otherwise some disappeared.
+    Sinks (which remove products on purpose) and feeders (which create them) are left out."""
+    out = []
+    for c in w.Components:
+        st = next((b for b in c.Behaviors if type(b).__name__ == "vcStatistics"), None)
+        if st is None or _is_sink(c):
+            continue
+        try:
+            e, x, cur = int(st.PartsEntered), int(st.PartsExited), int(st.PartsCurrent)
+        except Exception:
+            continue
+        if e == 0 and x == 0:
+            continue
+        if any("PRODUCT_CREATOR" in str(b.Type) for b in c.Behaviors):
+            continue
+        out.append({"component": c.Name, "entered": e, "exited": x, "current": cur, "missing": e - x - cur})
     return out
 
 
@@ -5416,9 +5845,133 @@ def _station_front(c):
     return None
 
 
+def _robot_pnp_controller(robot):
+    """The Pick And Place Transport Controller the robot is plugged into (robot stand), or None."""
+    for c in _world().Components:
+        if c is robot or not _is_transport_controller(c) or _find_prop(c, "LinkDefaults::ApproachMotion") is None:
+            continue
+        for i in _interfaces(c):
+            try:
+                if isinstance(i, vb.vcOneToManyInterface):
+                    if any(x.Name == robot.Name for x in i.ConnectedComponents):
+                        return c
+                elif i.ConnectedComponent is not None and i.ConnectedComponent.Name == robot.Name:
+                    return c
+            except Exception:
+                pass
+    return None
+
+
+def _approach_z(v, default):
+    try:
+        return abs(float(v.Z))
+    except Exception:
+        return default
+
+
+def _robot_body_radius(robot):
+    """Horizontal radius around J1 that the robot's own body takes (base geometry plus a margin for tool and part)."""
+    try:
+        b = robot.Geometry.BoundingBox.HalfDiagonal
+        r = max(b.X, b.Y)
+        if r > 1:
+            return r + 150.0
+    except Exception:
+        pass
+    return 400.0
+
+
+def _ik(ctrl, inv, m, seed, cfg, tool, vr):
+    """Joint values for the world matrix m in configuration cfg (seeded with seed), or None if not reachable."""
+    mt = ctrl.createTarget()
+    mt.TargetMode = vr.vcMotionTargetMode.ROBOTROOT
+    if tool:
+        mt.ToolName = tool
+    mt.JointValues = seed
+    mt.RobotConfig = cfg
+    mt.Target = inv * m
+    try:
+        if int(list(mt.getConfigWarnings())[cfg]) != 0:
+            return None
+    except Exception:
+        return None
+    return list(mt.JointValues)
+
+
+def _down_matrix(x, y, z):
+    m = vc.vcMatrix.new()
+    m.translateAbs(x, y, z)
+    m.rotateRelX(180)                           # tool pointing down
+    return m
+
+
+def _seg_axis_distance(ax, ay, bx, by, cx, cy):
+    """Horizontal distance of the point (cx, cy) from the segment a-b."""
+    dx, dy = bx - ax, by - ay
+    L2 = dx * dx + dy * dy
+    t = 0.0 if L2 < 1e-9 else max(0.0, min(1.0, ((cx - ax) * dx + (cy - ay) * dy) / L2))
+    return math.hypot(ax + t * dx - cx, ay + t * dy - cy)
+
+
+def _transfer_check(c, ctrl, inv, root, tool, motion, a_pt, b_pt, samples, vr):
+    """Samples the move between two approach points the way the controller drives it: LIN = straight line in space
+    (IK at every sample), PTP = straight line in joint space. Checks reach, the (coupled) joint limits, joint flips
+    and whether the path runs through the robot's own body near J1."""
+    joints = list(ctrl.Joints)
+    problems = []
+    res = {"from": a_pt["target"], "to": b_pt["target"], "motion": motion}
+    qa, qb = a_pt["q"], b_pt["q"]
+    pa, pb = a_pt["p"], b_pt["p"]
+    ang = lambda p: math.degrees(math.atan2(p[1] - root.P.Y, p[0] - root.P.X))
+    swing = abs((ang(pb) - ang(pa) + 180.0) % 360.0 - 180.0)
+    res["j1_swing_deg"] = _r(swing)
+    radius = _robot_body_radius(c)
+    n = max(8, min(200, int(samples)))
+    path = []
+    if motion == "LIN":
+        d = _seg_axis_distance(pa[0], pa[1], pb[0], pb[1], root.P.X, root.P.Y)
+        res["closest_to_j1_mm"] = _r(d)
+        if d < radius:
+            problems.append("the straight line passes %.0f mm from the robot's J1 axis (its body takes about %.0f mm): "
+                            "a linear transfer runs through the robot" % (d, radius))
+        seed, cfg = list(qa), a_pt["cfg"]
+        for k in range(1, n + 1):
+            f = k / float(n)
+            m = _down_matrix(pa[0] + (pb[0] - pa[0]) * f, pa[1] + (pb[1] - pa[1]) * f, pa[2] + (pb[2] - pa[2]) * f)
+            q = _ik(ctrl, inv, m, seed, cfg, tool, vr)
+            if q is None:
+                problems.append("not reachable at %d %% of the straight line" % round(100 * f))
+                break
+            jump = max(abs(x - y) for x, y in zip(q, seed))
+            if jump > 30.0:
+                problems.append("joint flip at %d %% of the straight line (a joint jumps %.0f deg)" % (round(100 * f), jump))
+            path.append((f, q))
+            seed = q
+    else:
+        for k in range(1, n + 1):
+            f = k / float(n)
+            path.append((f, [x + (y - x) * f for x, y in zip(qa, qb)]))
+    worst = None
+    for f, q in path:
+        bad = _limit_violations(joints, q)
+        if bad:
+            worst = worst or (f, bad)
+    if worst:
+        f, bad = worst
+        problems.append("joint limits at %d %% of the transfer: %s" % (round(100 * f), ", ".join(
+            "%s=%g outside %g..%g" % (b["joint"], b["value"], b["min"], b["max"]) for b in bad)))
+    if motion == "LIN" and swing > 90.0:
+        problems.append("pick and place are %.0f deg apart around J1; a linear transfer cuts across the robot" % swing)
+    res["ok"] = not problems
+    if problems:
+        res["problems"] = problems
+    return res
+
+
 def check_reach(a):
     """Checks before the first run whether a robot reaches its pick and place stations from above: the grasp point
-    on top of the part and the approach point above it, tool pointing down, with VC's inverse kinematics."""
+    on top of the part and the approach point above it, tool pointing down, with VC's inverse kinematics; and the
+    transfer between the stations with the motion type the controller uses (LIN or PTP)."""
     import vcRobotics as vr
     c, ctrl, ex = _robot(a.get("component"))
     names = a.get("targets") or []
@@ -5426,59 +5979,102 @@ def check_reach(a):
         names = [names]
     if not names:
         raise ValueError("Give targets: the stations (or other components) the robot picks from and places to.")
+    pnp = _robot_pnp_controller(c)
     part_h = float(a.get("part_height_mm") if a.get("part_height_mm") is not None else 200)
-    approach = float(a.get("approach_mm") if a.get("approach_mm") is not None else 100)
+    if a.get("approach_mm") is not None:
+        approach = float(a["approach_mm"])
+    elif pnp is not None:
+        approach = max(_approach_z(_prop_value(pnp, "LinkDefaults::PickApproach"), 100.0),
+                       _approach_z(_prop_value(pnp, "LinkDefaults::PlaceApproach"), 100.0))
+    else:
+        approach = 100.0
+    motion = str(a.get("transfer_motion") or (pnp is not None and _prop_value(pnp, "LinkDefaults::ApproachMotion")) or "PTP").upper()
+    if motion not in ("PTP", "LIN"):
+        raise ValueError("transfer_motion must be PTP or LIN.")
     tools = list(ctrl.Tools)
     tool = a.get("tool") or (tools[-1].Name if tools else "")
     root = c.WorldPositionMatrix
     inv = c.WorldPositionMatrix
     inv.invert()
-    seed = [j.CurrentValue for j in ctrl.Joints]
-    lo = [float(j.MinValue) for j in ctrl.Joints]
-    hi = [float(j.MaxValue) for j in ctrl.Joints]
-    out = []
+    joints = list(ctrl.Joints)
+    seed = [j.CurrentValue for j in joints]
+    out, points = [], []
     for n in names:
         comp = _comp(n)
         frame, fname = _product_frame_world(comp)
         res = {"target": comp.Name, "frame": fname}
+        p = frame.P
         for label, dz in (("grasp", part_h), ("approach", part_h + approach)):
-            m = vc.vcMatrix.new()
-            p = frame.P
-            m.translateAbs(p.X, p.Y, p.Z + dz)
-            m.rotateRelX(180)                       # tool pointing down
-            mt = ctrl.createTarget()
-            mt.TargetMode = vr.vcMotionTargetMode.ROBOTROOT
-            if tool:
-                mt.ToolName = tool
-            mt.JointValues = seed
-            mt.Target = inv * m
-            warnings = [int(x) for x in mt.getConfigWarnings()]
-            ok = [k for k, wv in enumerate(warnings) if wv == 0]
-            entry = {"reachable": bool(ok), "z_mm": _r(p.Z + dz)}
-            if ok:
-                best = 0.0
+            m = _down_matrix(p.X, p.Y, p.Z + dz)
+            entry = {"z_mm": _r(p.Z + dz)}
+            try:
+                mt = ctrl.createTarget()
+                mt.TargetMode = vr.vcMotionTargetMode.ROBOTROOT
+                if tool:
+                    mt.ToolName = tool
+                mt.JointValues = seed
+                mt.Target = inv * m
+                warnings = [int(x) for x in mt.getConfigWarnings()]
+                ok = [k for k, wv in enumerate(warnings) if wv == 0]
+                best, best_q, best_cfg = -1.0, None, None
                 for cfg in ok:
-                    mt.JointValues = seed
-                    mt.RobotConfig = cfg
-                    mt.Target = inv * m
-                    jv = list(mt.JointValues)
+                    jv = _ik(ctrl, inv, m, seed, cfg, tool, vr)
+                    if jv is None or _limit_violations(joints, jv):
+                        continue
+                    lo, hi = _joint_limits(joints, jv)
                     mg = min(min(v - l, h - v) / max(1e-6, h - l) for v, l, h in zip(jv, lo, hi))
-                    best = max(best, mg)
-                entry["joint_margin"] = _r(best)
-            else:
-                entry["status"] = sorted(set({1: "unreachable", 2: "joint limit", 3: "unreachable", 4: "singular",
-                                              5: "unreachable", 6: "joint limit", 7: "unreachable"}.get(x, str(x)) for x in warnings))
+                    if mg > best:
+                        best, best_q, best_cfg = mg, jv, cfg
+                entry["reachable"] = best_q is not None
+                if best_q is not None:
+                    entry["joint_margin"] = _r(best)
+                    if label == "approach":
+                        points.append({"target": comp.Name, "q": best_q, "cfg": best_cfg, "p": (p.X, p.Y, p.Z + dz)})
+                elif ok:
+                    entry["status"] = ["joint limit (coupled limits of this robot)"]
+                else:
+                    entry["status"] = sorted(set({1: "unreachable", 2: "joint limit", 3: "unreachable", 4: "singular",
+                                                  5: "unreachable", 6: "joint limit", 7: "unreachable"}.get(x, str(x)) for x in warnings))
+            except Exception as e:
+                # the IK failed with an error: fall back to a distance estimate so that the other targets are still checked
+                entry["error"] = "inverse kinematics failed: %s" % e
+                reach = _prop_value(c, "Reach")
+                d3 = math.sqrt((p.X - root.P.X) ** 2 + (p.Y - root.P.Y) ** 2 + (p.Z + dz - root.P.Z) ** 2)
+                entry["distance_mm"] = _r(d3)
+                if isinstance(reach, (int, float)):
+                    entry["reachable_estimate"] = d3 <= 0.95 * float(reach)
+                entry["reachable"] = bool(entry.get("reachable_estimate", False))
             res[label] = entry
-        d = ((frame.P.X - root.P.X) ** 2 + (frame.P.Y - root.P.Y) ** 2) ** 0.5
+        d = ((p.X - root.P.X) ** 2 + (p.Y - root.P.Y) ** 2) ** 0.5
         res["horizontal_distance_mm"] = _r(d)
-        res["height_above_robot_base_mm"] = _r(frame.P.Z + part_h - root.P.Z)
+        res["height_above_robot_base_mm"] = _r(p.Z + part_h - root.P.Z)
         out.append(res)
     bad = [r["target"] for r in out if not (r["grasp"]["reachable"] and r["approach"]["reachable"])]
     result = {"component": c.Name, "tool": tool, "part_height_mm": part_h, "approach_mm": approach, "targets": out,
               "all_reachable": not bad}
+    if pnp is not None:
+        result["controller"] = {"component": pnp.Name, "approach_motion": _prop_value(pnp, "LinkDefaults::ApproachMotion")}
+    # the transfers: each target to the next one in the list (pick -> place), both approach points reachable
+    if a.get("check_transfer", True) is not False and len(points) >= 2:
+        saved = [j.CurrentValue for j in joints]
+        try:
+            transfers = [_transfer_check(c, ctrl, inv, root, tool, motion, points[k], points[k + 1],
+                                         a.get("transfer_samples") or 40, vr) for k in range(len(points) - 1)]
+        finally:
+            for j, v in zip(joints, saved):
+                j.CurrentValue = v
+        result["transfer_motion"] = motion
+        result["transfers"] = transfers
+        result["transfers_ok"] = all(t["ok"] for t in transfers)
+        if not result["transfers_ok"] and motion == "LIN":
+            result["transfer_hint"] = ("The controller moves LINEARLY from one station to the next (ApproachMotion=LIN), and that "
+                                       "line runs through the robot or out of its limits. Set ApproachMotion=PTP (vc_pm_resources "
+                                       "action=robot_stand approach_motion=PTP, or the transport link) so that it turns about J1.")
     if bad:
         result["hint"] = ("Not reachable from above: %s. Move the robot closer (about half to two thirds of its reach away), "
                           "raise it on a stand if the targets are high above its base, or choose a robot with a larger reach." % ", ".join(bad))
+    if any(not _is_number(j.MinValue) or not _is_number(j.MaxValue) for j in joints):
+        result["coupled_limits"] = "This robot has coupled joint limits (e.g. J3 depends on J2); they were evaluated at every pose."
     warn = _reach_warning(c)
     if warn:
         result["warning"] = warn
@@ -7823,6 +8419,11 @@ def _human_set(srv, values):
     _sim_update()
 
 
+def _human_joint_names(names, pose):
+    low = {x.lower(): x for x in names}
+    return [k if k in names else low.get(k.lower(), k) for k in (pose or {})]
+
+
 def _human_values(srv, base, pose, warnings):
     names = [j.Name for j in srv.Joints]
     vals = list(base)
@@ -7833,15 +8434,12 @@ def _human_values(srv, base, pose, warnings):
                 raise ValueError("Unknown joint %s. Joints: %s" % (k, ", ".join(names)))
             k = low[k.lower()]
         i = names.index(k)
-        j = srv.getJoint(i)
-        v = float(v)
-        try:
-            lo, hi = float(j.MinValue), float(j.MaxValue)
-            if v < lo or v > hi:
-                warnings.append("%s = %g is outside its limits %g..%g." % (k, v, lo, hi))
-        except Exception:
-            pass
-        vals[i] = v
+        vals[i] = float(v)
+    given = set(_human_joint_names(names, pose))
+    for bad in _limit_violations(list(srv.Joints), vals):
+        if bad["joint"] not in given:
+            continue
+        warnings.append("%s = %g is outside its limits %g..%g." % (bad["joint"], bad["value"], bad["min"], bad["max"]))
     return vals
 
 
