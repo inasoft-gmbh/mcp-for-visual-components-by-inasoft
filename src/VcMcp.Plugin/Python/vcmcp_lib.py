@@ -198,6 +198,7 @@ def connect(a):
     ia, ib = pairs[0]
 
     before = _pose(cb.WorldPositionMatrix)
+    before_m = vc.vcMatrix.new(cb.PositionMatrix)
     moved = False
     if snap and len(ia.Sections) > 0 and len(ib.Sections) > 0:
         fa = _frame_world(ia.Sections[0])
@@ -229,6 +230,122 @@ def connect(a):
     if (abs(after["rx"]) > 1 or abs(after["ry"]) > 1) and any("ROBOT_CONTROLLER" in str(b.Type) for b in cb.getBehaviors()):
         res["warning"] = ("%s is tilted after snapping (rx=%g, ry=%g): probably the wrong interface pair. Check other_candidates "
                           "or give interface_a / interface_b." % (cb.Name, after["rx"], after["ry"]))
+    turned = _conveyor_direction(a, ca, cb, ia, ib, res, before_m, already is not None)
+    return turned if turned is not None else res
+
+
+def _add_warning(res, text):
+    res["warning"] = (res["warning"] + " " + text) if res.get("warning") else text
+
+
+def _iface_role(i, c):
+    """'input' or 'output' when i is the component's flow input or output (by name), else None (e.g. ioPort1)."""
+    for out in (False, True):
+        f = _flow_interface(c, out)
+        if f is not None and f.Name == i.Name:
+            return "output" if out else "input"
+    return None
+
+
+def _conveyor_direction(a, ca, cb, ia, ib, res, before_m, already):
+    """A conveyor docked with its output runs towards component_a, with its input away from it. Reports the direction;
+    with flow=a_to_b / b_to_a a conveyor docked the wrong way round is docked again with its other end (seen: an outfeed
+    snapped with rz=180 ran back over the turntable without a message). Returns the new result after a correction."""
+    try:
+        if not _is_conveyor(cb):
+            return None
+        role = _iface_role(ib, cb)
+        if role is None:
+            return None
+        res["flow"] = "%s -> %s" % ((ca.Name, cb.Name) if role == "input" else (cb.Name, ca.Name))
+        want = (a.get("flow") or "").lower().replace("-", "_").replace(" ", "_")
+        if want not in ("a_to_b", "b_to_a"):
+            a_role = _iface_role(ia, ca)
+            if a_role is None or a_role == role:
+                res["flow_check"] = ("Products on %s run %s (%s is docked with its %s). If they should run the other way, call "
+                                     "vc_connect again with flow=%s: it docks the other end of the conveyor." % (
+                                         cb.Name, "away from " + ca.Name if role == "input" else "towards " + ca.Name, cb.Name,
+                                         role, "b_to_a" if role == "input" else "a_to_b"))
+            return None
+        if (want == "a_to_b") == (role == "input"):
+            return None
+        other = _flow_interface(cb, role == "input")
+        can = False
+        try:
+            can = other is not None and (ia.canConnect(other) or other.canConnect(ia))
+        except Exception:
+            pass
+        if already or a.get("_flow_retry") or not can:
+            _add_warning(res, "%s runs %s, not as flow=%s asks%s." % (
+                cb.Name, res["flow"], want, "" if can else ": %s.%s cannot connect to the other end of %s" % (ca.Name, ia.Name, cb.Name)))
+            return None
+        try:
+            ib.disconnect()
+        except Exception:
+            pass
+        cb.PositionMatrix = before_m
+        cb.update()
+        r2 = connect(dict(a, interface_a=ia.Name, interface_b=other.Name, _flow_retry=True))
+        r2["corrected"] = ("%s was docked with its %s (%s); flow=%s: docked again with %s, products now run %s." % (
+            cb.Name, role, ib.Name, want, other.Name, r2.get("flow", want)))
+        return r2
+    except Exception:
+        return None
+
+
+def move_group(a):
+    """Moves several components together by one delta in world coordinates (dx, dy, dz in mm, rz in degrees about the
+    group's centre or a pivot). A component attached to another one of the group (e.g. a wrap inside a wrapper) moves
+    with its carrier and is not moved a second time."""
+    names = a.get("components") or []
+    if isinstance(names, str):
+        names = [names]
+    if not names:
+        raise ValueError("Give components: [\"A\", \"B\", ...].")
+    comps = []
+    for n in names:
+        c = _comp(n)
+        if c.Name not in [x.Name for x in comps]:
+            comps.append(c)
+    group = set(c.Name for c in comps)
+    movers, rides = [], []
+    for c in comps:
+        carrier = next((x for x in _carrier_chain(c) if x in group), None)
+        if carrier is not None:
+            rides.append({"component": c.Name, "moves_with": carrier})
+        else:
+            movers.append(c)
+    dx, dy, dz = (float(a.get(k) or 0.0) for k in ("dx", "dy", "dz"))
+    rz = float(a.get("rz") or 0.0)
+    if a.get("pivot") is not None:
+        pv = a["pivot"]
+        px, py = (float(pv[0]), float(pv[1])) if isinstance(pv, (list, tuple)) else (float(pv.get("x", 0)), float(pv.get("y", 0)))
+    else:
+        px = sum(c.WorldPositionMatrix.P.X for c in movers) / len(movers)
+        py = sum(c.WorldPositionMatrix.P.Y for c in movers) / len(movers)
+    delta = vc.vcMatrix.new()
+    delta.translateAbs(px + dx, py + dy, dz)
+    delta.rotateRelZ(rz)
+    delta.translateRel(-px, -py, 0.0)
+    moved = []
+    for c in movers:
+        before = _pose(c.WorldPositionMatrix)
+        world = delta * c.WorldPositionMatrix
+        try:
+            parent_w = vc.vcMatrix.new(c.Parent.WorldPositionMatrix)
+            parent_w.invert()
+            local = parent_w * world
+        except Exception:
+            local = world
+        c.PositionMatrix = local                    # PositionMatrix is relative to the node the component hangs on
+        c.update()
+        moved.append({"component": c.Name, "before": before, "after": _pose(c.WorldPositionMatrix)})
+    res = {"moved": moved, "delta": {"dx": dx, "dy": dy, "dz": dz, "rz": rz},
+           "note": "vc_undo moves them back."}
+    if rz:
+        res["pivot"] = {"x": _r(px), "y": _r(py)}
+    if rides:
+        res["moved_with_carrier"] = rides
     return res
 
 
@@ -1669,12 +1786,55 @@ def _set_value(prop, value):
         prop.Value = m
     elif t.endswith("BOOL"):
         prop.Value = bool(value)
-    elif t.endswith("INT"):
-        prop.Value = int(value)
-    elif t.endswith("REAL"):
-        prop.Value = float(value)
+    elif t.endswith("INT") or t.endswith("REAL"):
+        v = int(value) if t.endswith("INT") else float(value)
+        prop.Value = v
+        allowed = _allowed_values(prop)
+        if allowed and _is_number(prop.Value) and abs(float(prop.Value) - v) > 1e-9:
+            raise ValueError("%s was not accepted by %s (VC kept %s). Allowed values: %s" % (
+                _fmt(v), prop.Name, _fmt(prop.Value), ", ".join(_fmt(x) for x in allowed[:40])))
     else:
+        allowed = _allowed_values(prop) if isinstance(value, str) else []
+        if allowed:
+            value = _canonical_allowed(value, allowed)
         prop.Value = value
+        if allowed and str(prop.Value) != value:
+            # VC keeps the old value of a step property without an error when the new one is not one of its values
+            raise ValueError(_not_allowed(prop, value, allowed))
+
+
+def _allowed_values(p):
+    """Step values of a property (StringStep, IntegerStep, ...): VC accepts only these."""
+    for attr in ("AllowedValues", "StepValues"):
+        try:
+            vals = list(getattr(p, attr, None) or [])
+        except Exception:
+            vals = []
+        if vals:
+            return vals
+    return []
+
+
+def _norm_value(v):
+    return "".join(ch for ch in str(v).lower() if ch.isalnum())
+
+
+def _canonical_allowed(value, allowed):
+    """The allowed value meant by 'value': exact, else the one that differs only in case, spaces or punctuation."""
+    texts = [str(x) for x in allowed]
+    if value in texts:
+        return value
+    hits = [x for x in texts if _norm_value(x) == _norm_value(value)]
+    return hits[0] if len(hits) == 1 else value
+
+
+def _not_allowed(prop, value, allowed):
+    import difflib
+    texts = [str(x) for x in allowed]
+    close = difflib.get_close_matches(str(value), texts, 3, 0.5)
+    return "%r is not an allowed value of %s (VC kept %r).%s Allowed values: %s" % (
+        value, prop.Name, _val(prop.Value), (" Did you mean %s?" % ", ".join(repr(x) for x in close)) if close else "",
+        ", ".join(texts[:40]) + (" ..." if len(texts) > 40 else ""))
 
 
 def _need(a, key):
@@ -6224,10 +6384,13 @@ def feature(a):
                 "nodes": [x.Name for x in _all_nodes(c)]}
     if action == "create":
         kinds = {"block": "BLOCK", "cylinder": "CYLINDER", "sphere": "SPHERE", "cone": "CONE", "frame": "FRAME",
-                 "transform": "TRANSFORM", "geometry": "GEOMETRY", "text": "TEXT", "linear_clone": "LINEAR_CLONE"}
+                 "transform": "TRANSFORM", "geometry": "GEOMETRY", "text": "TEXT", "linear_clone": "LINEAR_CLONE",
+                 "mesh": "GEOMETRY"}
         kind = (a.get("type") or "block").lower()
         if kind not in kinds:
             raise ValueError("type: %s" % ", ".join(kinds))
+        if kind == "mesh":
+            return _create_mesh(a, c, node)
         parent = _find_feature(c, a["parent"], node)[0] if a.get("parent") else node.RootFeature
         name = _unique_feature_name(c, a.get("name") or kind.capitalize())
         f = parent.create(getattr(vf.vcFeatureType, kinds[kind]), name)
@@ -6273,6 +6436,117 @@ def feature(a):
         c.rebuild()
         return {"component": c.Name, "deleted": n}
     raise ValueError("action: list, create, set, delete")
+
+
+def _mesh_sets(a):
+    sets = a.get("sets")
+    if not sets:
+        sets = [{"points": a.get("points"), "triangles": a.get("triangles"), "material": a.get("material")}]
+    out = []
+    for k, st in enumerate(sets):
+        pts = st.get("points") or []
+        tris = st.get("triangles") or []
+        if len(pts) < 3 or not tris:
+            raise ValueError("sets[%d]: give points [[x, y, z], ...] (at least 3) and triangles [[i, j, k], ...]." % k)
+        pts = [tuple(float(v) for v in q[:3]) for q in pts]
+        if any(len(q) != 3 for q in pts):
+            raise ValueError("sets[%d]: every point needs x, y and z." % k)
+        tt = []
+        for t in tris:
+            t = [int(i) for i in t]
+            if len(t) != 3 or min(t) < 0 or max(t) >= len(pts):
+                raise ValueError("sets[%d]: triangle %s: three point indices from 0 to %d." % (k, t, len(pts) - 1))
+            tt.append(t)
+        out.append({"points": pts, "triangles": tt, "material": st.get("material"), "crease": st.get("crease_angle")})
+    return out
+
+
+def _create_mesh(a, c, node):
+    """A geometry feature from triangle sets (points, triangles, material per set). VC shows such sets only after
+    set.update(), setModified() and a rebuild; after a later rebuild of the component they can turn invisible although
+    the data is still there (seen in VC 5.2): save_reload=true saves the component as .vcmx and loads it again, then the
+    geometry comes from the file and stays."""
+    import vcFeatures as vf
+    import vcGeometry as vg
+    sets = _mesh_sets(a)
+    parent = _find_feature(c, a["parent"], node)[0] if a.get("parent") else node.RootFeature
+    name = _unique_feature_name(c, a.get("name") or "Mesh")
+    f = parent.create(vf.vcFeatureType.GEOMETRY, name)
+    if a.get("pose"):
+        f.PositionMatrix = _matrix(a["pose"])
+    problems, ntri = [], 0
+    for k, st in enumerate(sets):
+        ts = f.Geometry.createGeometrySet(vg.vcGeometrySetType.TRIANGLE_SET)
+        base = [ts.addPoint(vc.vcVector.new(*q)) for q in st["points"]]
+        for t in st["triangles"]:
+            ts.addTriangle(base[t[0]], base[t[1]], base[t[2]])
+            ntri += 1
+        if st["material"]:
+            m = _app().findMaterial(str(st["material"]))
+            if m is None:
+                problems.append("sets[%d]: material not found: %s (vc_materials lists them)" % (k, st["material"]))
+            else:
+                ts.Material = m
+        if st["crease"] is not None:
+            try:
+                ts.CreaseAngle = float(st["crease"])
+            except Exception:
+                pass
+        for obj in (ts,):
+            for meth in ("update", "setModified"):
+                try:
+                    getattr(obj, meth)()
+                except Exception:
+                    pass
+    for obj in (f.Geometry, f):
+        try:
+            obj.setModified()
+        except Exception:
+            pass
+    if a.get("collider"):
+        f.Collider = getattr(vf.vcColliderType, str(a["collider"]).upper())
+    c.rebuild()
+    res = {"component": c.Name, "created": name, "type": "mesh", "sets": len(sets), "triangles": ntri,
+           "note": "Triangles are counter-clockwise seen from outside (that side is lit). Textures on such sets are not "
+                   "shown by VC even with UVs; see vc_recipes topic 'Own geometry'."}
+    if problems:
+        res["problems"] = problems
+    if a.get("save_reload"):
+        res["save_reload"] = _save_reload(c)
+        res["component"] = res["save_reload"]["component"]
+    else:
+        res["hint"] = ("If the mesh disappears after a later rebuild of the component, create it with save_reload=true (the "
+                       "geometry then comes from the saved .vcmx).")
+    return res
+
+
+def _save_reload(c):
+    """Saves a component as .vcmx and replaces it with the loaded copy (same name and pose). The copy is a new object:
+    connections and the attachment to a carrier are not kept and are reported."""
+    import os, tempfile
+    folder = os.path.join(tempfile.gettempdir(), "VcMcp", "reload")
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, "".join(ch if ch.isalnum() else "_" for ch in c.Name) + ".vcmx")
+    name, world = c.Name, vc.vcMatrix.new(c.WorldPositionMatrix)
+    lost = sorted(_connected_names(c))
+    carriers = _carrier_chain(c)
+    c.save("file:///" + path.replace("\\", "/"))
+    if not os.path.exists(path):
+        raise ValueError("save_reload: the component could not be saved to " + path)
+    c.delete()
+    nd = _app().loadVCMX("file:///" + path.replace("\\", "/"))
+    comp = nd.Component if hasattr(nd, "Component") and nd.Component is not None else nd
+    comp.Name = name
+    comp.PositionMatrix = world
+    comp.update()
+    out = {"component": comp.Name, "file": path}
+    if lost:
+        out["lost_connections"] = lost
+        out["warning"] = "The reloaded component is a new object: connect it again (vc_connect) to %s." % ", ".join(lost)
+    if carriers:
+        out["detached_from"] = carriers[0]
+        out["note"] = "It was attached to %s and now stands in the world at the same place (vc_attach to attach it again)." % carriers[0]
+    return out
 
 
 def _pose_spec(p):
@@ -6594,6 +6868,17 @@ def props(a):
     if not read and not write:
         raise ValueError("Give read {\"Component\": [\"Prop\", ...]} and/or write {\"Component\": {\"Prop\": value}}.")
     out, errors = {}, 0
+    # changing ports of some catalog models (Ports, EqualPortSpacing...) re-creates their interfaces, and the
+    # connections are gone without a message: compare them before and after the writes
+    watched = {}
+    for key in write:
+        try:
+            owner, _ = _prop_owner(key)
+            c = owner if hasattr(owner, "getBehaviors") else getattr(owner, "Component", None)
+            if c is not None and c.Name not in watched:
+                watched[c.Name] = (c, _connection_map(c))
+        except Exception:
+            pass
     for key, values in write.items():
         owner, label = _prop_owner(key)
         res = out.setdefault(label, {})
@@ -6627,7 +6912,51 @@ def props(a):
         r["errors"] = errors
     if write:
         r["note"] = "Not undoable with vc_undo; 'previous' holds the old values to write back."
+        lost = _lost_connections(watched)
+        if lost:
+            r["lost_connections"] = lost
+            r["warning"] = ("These writes dropped interface connections (the component re-created its interfaces): %s. "
+                            "Connect them again with vc_connect (component_a = upstream, interface_a / interface_b) and check "
+                            "with vc_list_interfaces." % "; ".join("%s.%s - %s" % (x["component"], x["interface"], x["was_connected_to"])
+                                                                   for x in lost))
     return r
+
+
+def _connection_map(c):
+    """{interface name: set of connected component names} of a component, only connected interfaces."""
+    out = {}
+    for i in _interfaces(c):
+        try:
+            if isinstance(i, vb.vcOneToManyInterface):
+                names = set(x.Name for x in i.ConnectedComponents)
+            else:
+                names = set([i.ConnectedComponent.Name]) if i.ConnectedComponent is not None else set()
+        except Exception:
+            names = set()
+        if names:
+            out.setdefault(i.Name, set()).update(names)
+    return out
+
+
+def _lost_connections(watched):
+    """Connections of the watched components {name: (component, map before)} that are gone now."""
+    if not watched:
+        return []
+    _sim_update()
+    lost = []
+    for name, (c, before) in watched.items():
+        try:
+            after = _connection_map(c)
+        except Exception:
+            continue
+        everywhere = set()
+        for v in after.values():
+            everywhere.update(v)
+        for iname in sorted(before):
+            for other in sorted(before[iname]):
+                if other not in after.get(iname, set()) and other not in everywhere:
+                    lost.append({"component": name, "interface": iname, "was_connected_to": other})
+    return lost
 
 
 def _pose_target(spec):
@@ -7487,8 +7816,40 @@ def _size_props(c):
 def layout_check(a):
     """Checks a layout against general plausibility principles (any domain): interpenetration, too little clearance,
     tilted or upside-down components, floating or sunken components, carriers smaller than what they carry,
-    generic models scaled out of proportion, tools too small for the part, parts wider than the conveyor."""
+    generic models scaled out of proportion, tools too small for the part, parts wider than the conveyor, robot
+    transfers driven linearly across the robot."""
     w = _world()
+    # the resource location markers of process components (ShowResourceLocation) are geometry too and would be
+    # reported as "interpenetration" with whatever stands at the resource position: hidden during the check
+    markers = []
+    for c in w.Components:
+        mp = _find_prop(c, "ShowResourceLocation")
+        if mp is not None and mp.Value is True:
+            markers.append((c, mp))
+    modified = w.LayoutModified
+    try:
+        for c, mp in markers:
+            mp.Value = False
+        if markers:
+            _sim_update()
+        return _layout_check(a, w)
+    finally:
+        for c, mp in markers:
+            try:
+                mp.Value = True
+            except Exception:
+                pass
+        try:
+            w.LayoutModified = modified
+        except Exception:
+            pass
+
+
+def _is_fence(c):
+    return _find_prop(c, "FenceLength") is not None or _find_prop(c, "FenceHeight") is not None or "fence" in c.Name.lower()
+
+
+def _layout_check(a, w):
     clearance = float(a.get("clearance_mm") if a.get("clearance_mm") is not None else 50)
     part = a.get("part_size_mm")
     only = set(a.get("components") or [])
@@ -7512,7 +7873,7 @@ def layout_check(a):
         except Exception:
             tree = own
         info[c.Name] = {"c": c, "own": own, "tree": tree or own, "chain": _carrier_chain(c),
-                        "conn": _connected_names(c), "robot": _is_robot(c),
+                        "conn": _connected_names(c), "robot": _is_robot(c), "fence": _is_fence(c),
                         # humans and mobile robots move: no clearance warnings for them
                         "mobile": any("resource" in i.Name.lower() for i in _interfaces(c))}
     issues = []
@@ -7653,6 +8014,26 @@ def layout_check(a):
     except Exception:
         pass
 
+    # 3c. robot transfers driven linearly between stations on different sides (palletizers with coupled joints fold
+    # through themselves there; VC reports nothing unless its joint limit tests are on)
+    try:
+        for l in w.ProcessController.TransportSystem.Links:
+            warn = _pnp_transfer_warning(l)
+            if warn:
+                impl = l.Implementer.Component
+                robot = next((n for n, d in info.items() if d["robot"] and impl.Name in d["chain"]), impl.Name)
+                coupled = False
+                try:
+                    coupled = any(not _is_number(j.MinValue) or not _is_number(j.MaxValue) for j in _robot(robot)[1].Joints)
+                except Exception:
+                    pass
+                add("warning", "transfer_motion", [robot, l.Source.Component.Name, l.Destination.Component.Name],
+                    warn + (" This robot has coupled joint limits (palletizer): such a move is physically impossible." if coupled else ""),
+                    "vc_pm_resources action=robot_stand controller=%s robot=%s ... approach_motion=PTP (or vc_transport_link "
+                    "approach_motion=PTP), then vc_check_reach" % (impl.Name, robot))
+    except Exception:
+        pass
+
     # 4. generic models scaled out of proportion
     for n, d in info.items():
         if d["robot"]:
@@ -7670,6 +8051,13 @@ def layout_check(a):
             return True
         if dx["mobile"] or dy["mobile"]:
             return True                                    # humans and AGVs walk to and work at the stations
+        if dx["fence"] and dy["fence"] and dx["tree"] is not None and dy["tree"] is not None:
+            # fence segments meet at corners and share pillars there; only an overlap along a side is a mistake
+            a_, b_ = dx["tree"], dy["tree"]
+            ox = min(a_[1][0], b_[1][0]) - max(a_[0][0], b_[0][0])
+            oy = min(a_[1][1], b_[1][1]) - max(a_[0][1], b_[0][1])
+            if max(ox, oy) < 300:
+                return True
         # a small part completely inside a much larger one is placed in or on it on purpose (cup in a cupboard,
         # bin in a shelf, robot inside its fence); two parts of similar size inside each other remain an error
         a, b = dx["tree"], dy["tree"]

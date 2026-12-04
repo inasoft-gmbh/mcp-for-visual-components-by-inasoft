@@ -1,0 +1,146 @@
+# MCP by Inasoft - MCP server for Visual Components
+# Copyright (C) 2026 Inasoft Systems GmbH
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms under AGPL section 7: see LICENSE-ADDITIONAL-TERMS.md
+
+"""Offline unit tests for the pure helpers of vcmcp_lib.py (no Visual Components needed): joint limit expressions,
+coupled limit envelopes, geometry, allowed values of step properties, mesh input.
+
+    python tests/test_lib_offline.py          (any Python 3; also with VC's own Python 3)
+"""
+import os
+import sys
+import types
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LIB = os.path.join(HERE, "..", "src", "VcMcp.Plugin", "Python", "vcmcp_lib.py")
+
+
+def _load_lib():
+    # vcCore and vcBehaviors exist only inside VC; the helpers tested here do not use them
+    for name in ("vcCore", "vcBehaviors"):
+        if name not in sys.modules:
+            m = types.ModuleType(name)
+            m.__getattr__ = lambda attr: type(attr, (), {})
+            sys.modules[name] = m
+    ns = {"__name__": "vcmcp_lib"}
+    with open(LIB, encoding="utf-8") as f:
+        exec(compile(f.read(), LIB, "exec"), ns)
+    return ns
+
+
+L = _load_lib()
+
+
+class Joint(object):
+    def __init__(self, name, lo, hi):
+        self.Name, self.MinValue, self.MaxValue = name, lo, hi
+
+
+def palletizer():
+    """A 4-axis palletizer with the coupled J3 limits of a parallelogram arm."""
+    return [Joint("A1", -165, 165), Joint("A2", -40, 85),
+            Joint("A3", "max(J2-65,-20)", "min(J2+65,120)"), Joint("A4", -300, 300)]
+
+
+class LimitTests(unittest.TestCase):
+    def test_number_and_text_number(self):
+        self.assertEqual(L["_limit_value"](12, {}), 12.0)
+        self.assertEqual(L["_limit_value"](" -40.5 ", {}), -40.5)
+
+    def test_coupled_expression(self):
+        env = L["_limit_env"](palletizer(), [0, 10, 0, 0])
+        self.assertEqual(L["_limit_value"]("max(J2-65,-20)", env), -20.0)
+        self.assertEqual(L["_limit_value"]("min(J2+65,120)", env), 75.0)
+
+    def test_joint_name_in_expression(self):
+        env = L["_limit_env"](palletizer(), [0, 80, 0, 0])
+        self.assertEqual(L["_limit_value"]("A2-65", env), 15.0)
+
+    def test_rejects_unsafe_or_unknown(self):
+        env = L["_limit_env"](palletizer(), [0, 0, 0, 0])
+        for bad in ("J2 > 0 ? 10 : 20", "__import__('os')", "open('x')", "J9+1", "J2; 1"):
+            with self.assertRaises(ValueError, msg=bad):
+                L["_limit_value"](bad, env)
+
+    def test_joint_limits_at_pose_and_fallback(self):
+        joints = palletizer() + [Joint("A5", "J2 > 0 ? 1 : 2", 10)]
+        lo, hi = L["_joint_limits"](joints, [0, -30, 0, 0, 0])
+        self.assertEqual(lo[2], -20.0)                 # max(-95, -20)
+        self.assertEqual(hi[2], 35.0)                  # min(35, 120)
+        self.assertEqual(lo[4], -360.0)                # cannot be evaluated: never blocks
+
+    def test_violation_of_coupled_limit(self):
+        # the case from the palletizing test: J2 = -87 is outside -40, and J3 = 0 outside min(J2+65,120) = -22
+        v = L["_limit_violations"](palletizer(), [0, -87, 0, 0])
+        self.assertEqual(sorted(x["joint"] for x in v), ["A2", "A3"])
+        self.assertEqual(L["_limit_violations"](palletizer(), [0, 20, 30, 0]), [])
+
+    def test_static_envelope(self):
+        lo, hi = L["_static_limits"](palletizer())
+        self.assertEqual((lo[1], hi[1]), (-40.0, 85.0))
+        self.assertEqual(lo[2], -20.0)                 # max(J2-65,-20) over J2 in [-40, 85]: -20 .. 20
+        self.assertEqual(hi[2], 120.0)                 # min(J2+65,120) over J2 in [-40, 85]: 25 .. 120
+
+    def test_is_number(self):
+        self.assertTrue(L["_is_number"]("12.5"))
+        self.assertFalse(L["_is_number"]("max(J2-65,-20)"))
+
+
+class GeometryTests(unittest.TestCase):
+    def test_segment_distance(self):
+        d = L["_seg_axis_distance"]
+        self.assertAlmostEqual(d(-1000, 0, 1000, 0, 0, 0), 0.0)          # straight through the robot base
+        self.assertAlmostEqual(d(-1000, 500, 1000, 500, 0, 0), 500.0)
+        self.assertAlmostEqual(d(1000, 0, 2000, 0, 0, 0), 1000.0)         # beyond the segment end: the end point
+        self.assertAlmostEqual(d(300, 400, 300, 400, 0, 0), 500.0)        # zero length
+
+
+class AllowedValueTests(unittest.TestCase):
+    def test_canonical_spelling(self):
+        allowed = ["Belt Conveyor", "Roll Conveyor"]
+        c = L["_canonical_allowed"]
+        self.assertEqual(c("Roll Conveyor", allowed), "Roll Conveyor")
+        self.assertEqual(c("roll conveyor", allowed), "Roll Conveyor")
+        self.assertEqual(c("Roll-Conveyor", allowed), "Roll Conveyor")
+        self.assertEqual(c("Roller Conveyor", allowed), "Roller Conveyor")   # not meant: stays, VC refuses it
+
+    def test_message_lists_values_and_suggestion(self):
+        class P(object):
+            Name, Value = "Presets", "Belt Conveyor"
+        msg = L["_not_allowed"](P(), "Roller Conveyor", ["Belt Conveyor", "Roll Conveyor"])
+        self.assertIn("Roll Conveyor", msg)
+        self.assertIn("Did you mean", msg)
+        self.assertIn("VC kept 'Belt Conveyor'", msg)
+
+    def test_allowed_values_from_either_attribute(self):
+        class A(object):
+            AllowedValues = ["a", "b"]
+
+        class S(object):
+            AllowedValues = None
+            StepValues = [1, 2]
+        self.assertEqual(L["_allowed_values"](A()), ["a", "b"])
+        self.assertEqual(L["_allowed_values"](S()), [1, 2])
+        self.assertEqual(L["_allowed_values"](object()), [])
+
+
+class MeshInputTests(unittest.TestCase):
+    def test_single_set_from_top_level(self):
+        sets = L["_mesh_sets"]({"points": [[0, 0, 0], [100, 0, 0], [0, 100, 0]], "triangles": [[0, 1, 2]], "material": "red"})
+        self.assertEqual(len(sets), 1)
+        self.assertEqual(sets[0]["points"][1], (100.0, 0.0, 0.0))
+        self.assertEqual(sets[0]["material"], "red")
+
+    def test_bad_index_and_too_few_points(self):
+        with self.assertRaises(ValueError):
+            L["_mesh_sets"]({"sets": [{"points": [[0, 0, 0], [1, 0, 0], [0, 1, 0]], "triangles": [[0, 1, 3]]}]})
+        with self.assertRaises(ValueError):
+            L["_mesh_sets"]({"sets": [{"points": [[0, 0, 0], [1, 0, 0]], "triangles": [[0, 1, 1]]}]})
+        with self.assertRaises(ValueError):
+            L["_mesh_sets"]({"sets": [{"points": [[0, 0], [1, 0, 0], [0, 1, 0]], "triangles": [[0, 1, 2]]}]})
+
+
+if __name__ == "__main__":
+    unittest.main()

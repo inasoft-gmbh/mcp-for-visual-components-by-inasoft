@@ -54,20 +54,25 @@ if {USER}:
 else:
     # Internal server scripts get a fresh namespace, so they never overwrite the user's variables
     _vcmcp_g = {'__name__': '__vcmcp_internal__'}
-if '_vcmcp_helpers' not in _vcmcp_g:
+# the helpers are set again before every call: a variable of the user's code named 'mat' or 'vec' must not break the
+# next call (seen: 'mat' overwritten by a matrix). _vc_vec / _vc_mat are the protected names.
+if '_vcmcp_helper_code' not in _vcmcp_g:
+    _vcmcp_helper_ns = {}
     exec('''
 import vcCore as vc
-def vec(x=0.0, y=0.0, z=0.0):
+def _vc_vec(x=0.0, y=0.0, z=0.0):
     # vcVector from x, y, z (mm)
     return vc.vcVector.new(float(x), float(y), float(z))
-def mat(x=0.0, y=0.0, z=0.0, rx=0.0, ry=0.0, rz=0.0):
+def _vc_mat(x=0.0, y=0.0, z=0.0, rx=0.0, ry=0.0, rz=0.0):
     # vcMatrix from position (mm) and rotation (degrees, applied Z, Y, X like vc_set_transform)
     m = vc.vcMatrix.new()
     m.translateAbs(float(x), float(y), float(z))
     m.rotateRelZ(float(rz)); m.rotateRelY(float(ry)); m.rotateRelX(float(rx))
     return m
-_vcmcp_helpers = True
-''', _vcmcp_g)
+''', _vcmcp_helper_ns)
+    _vcmcp_g['_vcmcp_helper_code'] = (_vcmcp_helper_ns['_vc_vec'], _vcmcp_helper_ns['_vc_mat'])
+_vcmcp_g['_vc_vec'], _vcmcp_g['_vc_mat'] = _vcmcp_g['_vcmcp_helper_code']
+_vcmcp_g['vec'], _vcmcp_g['mat'] = _vcmcp_g['_vcmcp_helper_code']
 _vcmcp_g.pop('result', None)
 # vc, app and world are set before every call (also after a reset or loading another layout)
 import vcCore as _vcmcp_vc

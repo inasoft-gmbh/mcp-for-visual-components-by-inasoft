@@ -47,7 +47,7 @@ namespace VcMcp
                     "Predefined in EVERY call (no import line needed, also after reset or loading a layout): vc (vcCore), app " +
                     "(vc.getApplication()), world (app.WorldManager.ActiveWorld; vc.getWorld() does not work here). Further modules, " +
                     "e.g. vcBehaviors, vcGeometry, vcRobotics, vcProcessModel. Helpers: vec(x, y, z) and mat(x, y, z, rx, ry, rz) build " +
-                    "a vcVector / vcMatrix. Returns everything printed with print(), plus the value of the variable 'result' if it " +
+                    "a vcVector / vcMatrix; they are set again before every call (also as _vc_vec / _vc_mat, which your code should not reuse). Returns everything printed with print(), plus the value of the variable 'result' if it " +
                     "is set. Other variables persist between calls. A known API mistake in an error gets a 'Hint:' with the right " +
                     "spelling (list: vc_recipes topic='pitfalls'). The code blocks the VC user interface until it has finished: " +
                     "no endless loops, no waiting for simulation time. Prefer the dedicated tools where they fit: vc_props " +
@@ -124,7 +124,10 @@ namespace VcMcp
             {
                 Name = "vc_list_components",
                 ReadOnly = true,
-                Description = "Lists the components in the current layout with position (mm) and rotation (degrees).",
+                Description = "Lists the components in the current layout with position and rotation in world coordinates (mm, " +
+                              "degrees). 'parent': the component it is attached to (e.g. a wrap inside a wrapper, a part on a " +
+                              "conveyor): it moves with its parent, and its PositionMatrix is relative to it; move a group with " +
+                              "vc_move_group.",
                 InputSchema = Schema(Prop("filter", "string", "Only components whose name contains this text")),
                 Handler = a => ListComponents(Str(a, "filter"))
             });
@@ -313,6 +316,18 @@ namespace VcMcp
                 if (cb != null) components.Add(cb);
                 return components.Count == 0 ? null : new LayoutSnapshot(World, false, components, true);
             });
+            WrapWithSnapshot(tools, "vc_move_group", a =>
+            {
+                var components = new List<ISimComponent>();
+                JArray names = a["components"] as JArray;
+                if (names != null)
+                    foreach (JToken n in names)
+                    {
+                        ISimComponent c = TryFindComponent((string)n);
+                        if (c != null && !components.Contains(c)) components.Add(c);
+                    }
+                return components.Count == 0 ? null : new LayoutSnapshot(World, false, components, false);
+            });
             WrapWithSnapshot(tools, "vc_disconnect", a =>
             {
                 ISimComponent c = TryFindComponent(Str(a, "component"));
@@ -334,7 +349,7 @@ namespace VcMcp
                 undo.Description =
                     "Undoes or redoes the last entry of the undo list of Visual Components (the user's actions and the undoable tool calls). " +
                     "Undoable, one entry per call: vc_set_property, vc_set_transform, vc_add_component, vc_delete_component, vc_clone, " +
-                    "vc_attach, vc_connect, vc_disconnect, vc_import_cad, vc_load_layout with merge=true, vc_simulation_settings. " +
+                    "vc_attach, vc_connect, vc_disconnect, vc_move_group, vc_import_cad, vc_load_layout with merge=true, vc_simulation_settings. " +
                     "NOT undoable: vc_run_python and every other tool that changes things through Python (robots, robot programs, " +
                     "Process Modeling, signal wiring, sublayouts, collision detectors, product types), vc_load_layout without merge, " +
                     "vc_new_layout, vc_connectivity, simulation start/reset, vc_execute_command (depends on the command). " +
@@ -895,6 +910,16 @@ print('\n'.join(_out))
                 if (!string.IsNullOrEmpty(filter) && c.Name.IndexOf(filter, StringComparison.OrdinalIgnoreCase) < 0) continue;
                 JObject o = Transform(c.TransformationInWorld);
                 o.AddFirst(new JProperty("name", c.Name));
+                try
+                {
+                    ISimNode parentNode = c.RootNode.Parent;
+                    ISimComponent parent = parentNode != null ? parentNode.Component : null;
+                    if (parent != null && parent != c && !string.Equals(parent.Name, c.Name, StringComparison.Ordinal))
+                        o["parent"] = parent.Name;
+                }
+                catch (Exception)
+                {
+                }
                 arr.Add(o);
             }
             return ToolResult.FromJson(new JObject { ["count"] = arr.Count, ["components"] = arr });
@@ -1080,12 +1105,53 @@ print('\n'.join(_out))
                                            (string.IsNullOrEmpty(dist.Distribution) ? " (constant)" : " (distribution " + dist.Distribution + ")"));
             }
             object converted = ConvertValue(value, p.PropertyType, p);
+            List<string> allowed = AllowedValues(p);
+            string wantedText = converted as string;
+            if (wantedText != null && allowed.Count > 0 && !allowed.Contains(wantedText))
+            {
+                // the value meant, spelled differently ("roll conveyor" for "Roll Conveyor")
+                string norm = NormValue(wantedText);
+                List<string> hits = allowed.Where(x => NormValue(x) == norm).ToList();
+                if (hits.Count == 1) converted = wantedText = hits[0];
+            }
             UndoHelper.Run(scope =>
             {
                 UndoHelper.SetProperty(scope, p, converted);
                 return true;
             });
+            // VC keeps the old value of a step property without an error when the new one is not one of its values
+            if (wantedText != null && allowed.Count > 0 && !string.Equals(Convert.ToString(p.Value, CultureInfo.InvariantCulture), wantedText, StringComparison.Ordinal))
+                throw new ArgumentException("'" + wantedText + "' is not an allowed value of " + owner + "." + p.Name + " (VC kept '" +
+                                            Convert.ToString(p.Value, CultureInfo.InvariantCulture) + "'). Allowed values: " +
+                                            string.Join(", ", allowed.Take(40)) + (allowed.Count > 40 ? " ..." : ""));
             return ToolResult.FromText(owner + "." + p.Name + " = " + ValueToJson(p.Value));
+        }
+
+        /// <summary>Step values of a property (found by reflection: the step property types differ between VC versions).</summary>
+        private static List<string> AllowedValues(IProperty p)
+        {
+            var list = new List<string>();
+            foreach (string name in new[] { "AllowedValues", "StepValues" })
+            {
+                try
+                {
+                    System.Reflection.PropertyInfo pi = p.GetType().GetProperty(name);
+                    System.Collections.IEnumerable values = pi != null ? pi.GetValue(p, null) as System.Collections.IEnumerable : null;
+                    if (values == null || values is string) continue;
+                    foreach (object v in values)
+                        if (v != null) list.Add(Convert.ToString(v, CultureInfo.InvariantCulture));
+                    if (list.Count > 0) return list;
+                }
+                catch (Exception)
+                {
+                }
+            }
+            return list;
+        }
+
+        private static string NormValue(string s)
+        {
+            return new string((s ?? "").Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
         }
 
         private static ToolResult SetTransform(JObject a)

@@ -25,11 +25,14 @@ namespace VcMcp
                 "Features (modeling tree) of a component: list; create block, cylinder, sphere, cone, frame, transform, geometry, " +
                 "text or linear_clone (dims/properties, pose, centered=true for a block whose origin is otherwise its CORNER, " +
                 "material, collider, visible); set properties (expressions are checked: functions are case-sensitive Tx, Ty, Tz, " +
-                "Rx, Ry, Rz, Sx, Sy, Sz - VC silently ignores 'TX(100)'); delete. Feature names are made unique automatically.",
+                "Rx, Ry, Rz, Sx, Sy, Sz - VC silently ignores 'TX(100)'); delete. Feature names are made unique automatically. " +
+                "type=mesh: own triangle geometry (e.g. a logo) from sets [{points, triangles, material}], made visible the way " +
+                "VC needs it; save_reload=true saves the component and loads it again so that the mesh survives later rebuilds " +
+                "(the reloaded component is a new object: connections are reported and must be made again).",
                 Schema(
                     Prop("component", "string", "Component", true),
                     Prop("action", "string", "list (default) | create | set | delete", false, "list", "list", "create", "set", "delete"),
-                    Prop("type", "string", "create: block | cylinder | sphere | cone | frame | transform | geometry | text | linear_clone"),
+                    Prop("type", "string", "create: block | cylinder | sphere | cone | frame | transform | geometry | text | linear_clone | mesh"),
                     Prop("name", "string", "create: feature name"),
                     Prop("feature", "string", "set/delete: feature name"),
                     Prop("parent", "string", "create: parent feature (default: the node's root)"),
@@ -39,7 +42,11 @@ namespace VcMcp
                     Prop("pose", "object", "create/set: {x, y, z, rx, ry, rz} relative to the parent"),
                     Prop("centered", "boolean", "create block: centre it on the pose"),
                     Prop("collider", "string", "create: BOX | BOXES | DEFAULT | PRECISE | NONE"),
-                    Prop("visible", "boolean", "create: false for invisible helper features (they still collide)"))));
+                    Prop("visible", "boolean", "create: false for invisible helper features (they still collide)"),
+                    Prop("sets", "array", "type=mesh: [{\"points\": [[x, y, z], ...] (mm, node coordinates), \"triangles\": [[i, j, k], ...] " +
+                                          "(point indices, counter-clockwise seen from the visible side), \"material\": \"name\", " +
+                                          "\"crease_angle\": 30}]; one set per material"),
+                    Prop("save_reload", "boolean", "type=mesh: save the component as .vcmx and load it again (stable geometry)"))));
 
             tools.Add(LibTool("vc_colliders", "colliders", false,
                 "Effective physics colliders of a component: which feature has which collider, which ones a parent overrides, and " +
@@ -56,7 +63,10 @@ namespace VcMcp
                 "properties (e.g. status values of a component or a behaviour). read: {\"Component\": [\"Prop\", ...]} " +
                 "(\"*\" = all); write: {\"Component\": {\"Prop\": value}}. Writes come first, so a read in the same call shows the " +
                 "new values. Per property: value, type, and for writes the previous value (not undoable) or an error (with " +
-                "similar names); one failing property does not stop the others. Component references (lists like " +
+                "similar names); one failing property does not stop the others. Step properties (e.g. Presets): a value that is " +
+                "not one of the allowed values is an error with the allowed values (VC itself keeps the old value silently); " +
+                "a different spelling of an allowed value is corrected. Interface connections that a write drops (some models " +
+                "re-create their interfaces when ports change) come back as lost_connections with a warning. Component references (lists like " +
                 "SignalActions::ExcludeGrasping) are given by name and resolved; vectors as [x, y, z]. A behavior's properties: " +
                 "key \"Component/Behavior\". Reading never resets a run simulation; writing does like other changes.",
                 Schema(

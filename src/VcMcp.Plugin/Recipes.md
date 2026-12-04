@@ -16,7 +16,8 @@ comp = world.findComponent("Name")        # None if it does not exist
 for c in world.Components: print(c.Name)
 ```
 
-- `print()` output and the variable `result` are returned as the response. Variables persist between calls.
+- `print()` output and the variable `result` are returned as the response. Variables persist between calls, except the
+  helpers `vec`/`mat`, which are set again before every call (protected names `_vc_vec`/`_vc_mat`).
 - Always start the simulation with the tools `vc_simulation` / `vc_simulation_run`, not with `sim.start()`: the tools save
   the initial state first. Without that saved state, a reset moves the components to the origin.
 - Change the layout only while the simulation is reset (time 0). Changes made during a pause are undone by the next reset.
@@ -337,6 +338,31 @@ Times, conditions and messages are expressions and are set as text (tested examp
 
 Set the tool frame: `vc_robot_frames` `kind: "tool", frame: 0, z: 150`; specify `tool: 0` when teaching.
 
+## Robot cell and palletizing: rules for the acceptance run
+
+Fixed rules; a run that skips one of them is not an acceptance.
+1. Acceptance run = `vc_simulation_run detect_collisions=true`. It switches VC's joint limit value test on for the run
+   (VC has it off by default) and returns exceeded joint limits as `errors`; `acceptance_passed` is true only without
+   collisions and joint limit errors. A run without joint limit tests says nothing about the kinematics: a robot can fold
+   through itself and still report "no collision". Outside the acceptance run: `vc_simulation_settings joint_limit_tests=["value"]`.
+2. Transfers between stations on different sides of the robot are PTP moves (rotation about J1) at an approach height above
+   the highest obstacle. The Pick And Place Transport Controller drives the whole transfer with `LinkDefaults::ApproachMotion`:
+   with LIN the straight line between pick and place can pass through the robot's base. `vc_pm_resources action=robot_stand`
+   and `vc_transport_link` set PTP and at least 300 mm by default (`approach_motion`, `approach_mm`) and warn about LIN
+   with more than 90 deg between the stations.
+3. Before the run: `vc_check_reach` checks targets, approach points and the transfer between them with the controller's
+   motion type (coupled joint limits of palletizers such as `max(J2-65,-20)` are evaluated). `vc_layout_check` warns about
+   linear transfers (rule `transfer_motion`).
+4. After the acceptance run, look at the motion: `vc_robot_motion_log` (min/max per axis, limit violations, LIN/PTP per
+   segment, closest distance to the J1 axis) and a screenshot series or video of one cycle (`vc_export_animation`,
+   `vc_screenshot` at several times). Figures alone are not enough.
+5. After every change of port or interface properties (Ports, port spacing of wrappers, turntables, transfer units)
+   check the connections again: `vc_props` reports `lost_connections`, `vc_list_interfaces` shows them.
+6. Product balance per component: in = out + current. `vc_flow_diagnose` reports it after a run (`product_balance`); a
+   difference means products vanished (e.g. a conveyor end without a successor deletes them silently).
+7. Palletizers (4 axes): `robot_stand` switches AutoHoming off (a J1 swing after every part) and fills
+   `Track::RobotJointsOnMove` with one value per joint.
+
 ## Pick and place with signal actions (tested)
 
 Robots from the eCatalog come with signal actions: by default output 1-16 with value true grasps, with false releases
@@ -632,6 +658,17 @@ outside while paused at an arbitrary time; `vc_relpose at_time_s=...` does that 
 - `vc_human_pose pose={...} report=[right_hand, head]` gives boxes from the real mesh points (the component's bounding
   box is far too large for this). `path_check` interpolates between poses and checks edges ({x, z, toward}: beyond x the
   parts must stay above z) and boxes; the pose is restored unless keep_pose=true.
+## Own geometry: meshes and textures
+
+- `vc_feature action=create type=mesh sets=[{points, triangles, material}]` builds triangle geometry (one set per material)
+  and does what VC needs to show it: `set.update()`, `setModified()` and a rebuild of the component.
+- Seen in VC 5.2: after a later `comp.rebuild()` such geometry can turn invisible although the data is still there.
+  `save_reload=true` saves the component as .vcmx and loads it again; the geometry then comes from the file and stays.
+  The reloaded component is a new object: connections and an attachment are reported and must be made again.
+- Textures: VC does not show a texture on triangle sets created in Python, even with UVs set. What works: a colour per
+  material (one set per colour, e.g. a logo from coloured triangles), or a texture on a material of imported geometry
+  (`vc_import_cad` with a file that carries UVs, then `vc_materials`).
+
 ## What does not work (yet)
 
 - Connectivity: `vc_connectivity` only works if the add-on is enabled in VC.

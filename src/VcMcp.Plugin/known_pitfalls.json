@@ -90,6 +90,12 @@
       "wrong": "reading n.WorldPositionMatrix / joint.CurrentValue in a script during the run",
       "hint": "During a run VC updates joint values and world matrices only when it renders (at speed 20 rarely): a srv.move then seems to jump to its end, and nodes of components moved by a script via PositionMatrix lag behind by up to metres. app.render() does not help. Call vc.getSimulation().update() right before reading (checked in VC 5.1). Exact poses at a point in time: vc_relpose with at_time_s; animated export: vc_export_animation.",
       "example": "sim = vc.getSimulation(); sim.update(); z = c.findNode('Link1').WorldPositionMatrix.P.Z"
+    },
+    {
+      "match": "manipulatePorts|scomp\\[0\\]",
+      "wrong": "changing Ports / EqualPortSpazing of a wrapper or turntable model (e.g. Stretch Wrapper Conveyor)",
+      "hint": "The component script of such catalog models re-creates the interfaces when the ports change: existing connections are dropped without a message, and manipulatePorts fails with IndexError (scomp[0]) when nothing is selected in VC. Change the ports first, then connect (vc_connect) and check with vc_list_interfaces; vc_props reports lost_connections.",
+      "example": "vc_props write={\"Wrapper\": {\"Ports\": 2}}  ->  vc_connect component_a=\"Wrapper\" component_b=\"Outfeed\" flow=\"a_to_b\""
     }
   ],
   "message_noise": [

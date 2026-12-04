@@ -113,7 +113,8 @@ Test-Step "all expected tools are listed" {
                 "vc_path_check vc_cycle_time vc_robot_placement vc_collision_detector vc_drawing vc_physics vc_navigation " +
                 "vc_parameter_study vc_assembly vc_product_filter vc_pm_resources vc_screenshot vc_layout_check vc_check_reach " +
                 "vc_palletize vc_simulation_status vc_feature vc_colliders vc_property vc_link vc_mesh vc_parametrize vc_physics_settings " +
-                "vc_physics_stats vc_recorder vc_scatter vc_script_eval vc_primitives vc_bounds vc_props vc_relpose vc_export_animation vc_human_pose"
+                "vc_physics_stats vc_recorder vc_scatter vc_script_eval vc_primitives vc_bounds vc_props vc_relpose vc_export_animation vc_human_pose " +
+                "vc_move_group vc_robot_motion_log"
     $missing = $expected.Split(" ") | Where-Object { $names -notcontains $_ }
     Assert ($missing.Count -eq 0) ("missing: " + ($missing -join ", ") + " (tool groups switched off in the panel?)")
     "$($names.Count) tools"
@@ -204,6 +205,32 @@ Test-Step "vc_props, vc_bounds without items, vc_relpose, component references b
     Assert ($f.distance_mm -lt 0.01) "flange to TOOL[1]: $($f | ConvertTo-Json -Compress)"
     Call "vc_delete_component" @{ name = "PropBot" } | Out-Null
     "6 reads, ExcludeGrasping by name, $($names.Count) boxes, relpose = by hand"
+}
+Test-Step "step values refused, vc_move_group moves an attached child once, parent in the list, helpers reset" {
+    Call "vc_primitives" @{ component = "StepBox"; position = @(-3000, -3000, 0); primitives = @(@{ type = "box"; name = "B"; size = @(400, 400, 400) }) } | Out-Null
+    Call "vc_property" @{ component = "StepBox"; action = "create"; name = "Kind"; type = "string"; default = "Belt Conveyor"; step_values = @("Belt Conveyor", "Roll Conveyor") } | Out-Null
+    $bad = Call "vc_props" @{ write = @{ "StepBox" = @{ Kind = "Roller Conveyor" } } }
+    Assert ($bad.errors -eq 1 -and "$($bad.properties.StepBox.Kind.error)" -match "Roll Conveyor") "not refused: $($bad | ConvertTo-Json -Depth 6 -Compress)"
+    $fix = Call "vc_props" @{ write = @{ "StepBox" = @{ Kind = "roll conveyor" } } }
+    Assert ($fix.properties.StepBox.Kind.value -eq "Roll Conveyor") "spelling not corrected: $($fix | ConvertTo-Json -Depth 6 -Compress)"
+    $set = Call "vc_set_property" @{ component = "StepBox"; property = "Kind"; value = "Roller Conveyor" } -AllowError
+    Assert ($set.isError -and "$($set.value)" -match "not an allowed value") "vc_set_property: $($set.value)"
+    Call "vc_primitives" @{ component = "StepChild"; position = @(-3000, -3000, 400); primitives = @(@{ type = "box"; name = "C"; size = @(100, 100, 100) }) } | Out-Null
+    Call "vc_attach" @{ component = "StepChild"; parent = "StepBox" } | Out-Null
+    $list = Call "vc_list_components" @{ filter = "StepChild" }
+    Assert ($list.components[0].parent -eq "StepBox") "parent: $($list | ConvertTo-Json -Depth 4 -Compress)"
+    $m = Call "vc_move_group" @{ components = @("StepBox", "StepChild"); dx = 500 }
+    $after = (Call "vc_list_components" @{ filter = "StepChild" }).components[0]
+    Assert ([math]::Abs($after.x - (-2500)) -lt 0.1 -and @($m.moved).Count -eq 1 -and $m.moved_with_carrier[0].moves_with -eq "StepBox") "child x = $($after.x): $($m | ConvertTo-Json -Depth 5 -Compress)"
+    Call "vc_undo" | Out-Null
+    $back = (Call "vc_list_components" @{ filter = "StepBox" }).components | Where-Object name -eq "StepBox"
+    Assert ([math]::Abs($back.x - (-3000)) -lt 0.1) "undo: StepBox x = $($back.x)"
+    Py "mat = 5" | Out-Null
+    $h = Py "result = [type(mat(1, 2, 3)).__name__, type(_vc_vec(1, 2, 3)).__name__]"
+    Assert ("$h" -match "vcMatrix" -and "$h" -match "vcVector") "helpers after 'mat = 5': $h"
+    Call "vc_delete_component" @{ name = "StepChild" } | Out-Null
+    Call "vc_delete_component" @{ name = "StepBox" } | Out-Null
+    "step value refused and corrected, child moved once, undo, helpers reset"
 }
 
 # ================================================================ simulation
@@ -831,6 +858,22 @@ Test-Step "Palletizing: robot stacks boxes 3 x 2 x 2 onto Euro pallets" {
         @{ tool = "vc_transport_link"; arguments = @{ action = "create"; from = "Pick"; to = "Stack"; controller = "RobotCtrl"; flow_group = "Box" } },
         @{ tool = "vc_transport_link"; arguments = @{ action = "create"; from = "Stack"; to = "Sink"; controller = "interpolating"; flow_group = "Pallet" } }) "Sink" 5
     "Sink received $p loaded pallets (12 boxes each) in 300 s"
+}
+Test-Step "Palletizing: PTP transfer, transfer check, motion log, acceptance run, product balance" {
+    $mo = Call "vc_props" @{ read = @{ "RobotCtrl" = @("LinkDefaults::ApproachMotion", "LinkDefaults::PickApproach", "Track::RobotJointsOnMove") } }
+    Assert ($mo.properties.RobotCtrl."LinkDefaults::ApproachMotion".value -eq "PTP") "robot_stand did not set PTP: $($mo | ConvertTo-Json -Depth 6 -Compress)"
+    $c = Call "vc_check_reach" @{ component = "Robot"; targets = @("Pick", "Stack") }
+    Assert ($c.all_reachable -and @($c.transfers).Count -ge 1 -and $c.transfers_ok) "reach/transfer: $($c | ConvertTo-Json -Depth 6 -Compress)"
+    $lin = Call "vc_check_reach" @{ component = "Robot"; targets = @("Pick", "Stack"); transfer_motion = "LIN" }
+    Assert (@($lin.transfers).Count -ge 1 -and $lin.transfers[0].motion -eq "LIN") "LIN transfer not sampled: $($lin.transfers | ConvertTo-Json -Depth 5 -Compress)"
+    $log = Call "vc_robot_motion_log" @{ robots = @("Robot"); duration_s = 40; reset = $true }
+    $r0 = @($log.motion_log)[0]
+    Assert ($r0 -and @($r0.axes).Count -eq 6 -and @($r0.segments).Count -ge 2) "motion log: $(($log | ConvertTo-Json -Depth 4 -Compress).Substring(0, 400))"
+    $acc = Call "vc_simulation_run" @{ duration_s = 120; reset = $true; detect_collisions = $true; collision_components = @("Robot") }
+    Assert ($acc.PSObject.Properties.Name -contains "acceptance_passed" -and $acc.PSObject.Properties.Name -contains "joint_limits_exceeded") "acceptance fields missing: $(($acc | ConvertTo-Json -Depth 3 -Compress).Substring(0, 400))"
+    $d = Call "vc_flow_diagnose" @{}
+    Assert ($d.PSObject.Properties.Name -contains "product_balance") "product balance missing: $(($d | ConvertTo-Json -Depth 3 -Compress).Substring(0, 400))"
+    "PTP, transfer ok, $(@($r0.segments).Count) segments logged, acceptance_passed=$($acc.acceptance_passed)"
 }
 
 # ---------------------------------------------------------------- report

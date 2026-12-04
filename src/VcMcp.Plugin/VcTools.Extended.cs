@@ -92,13 +92,30 @@ namespace VcMcp
                 "Interfaces on all nodes count (also on robot links), checked with VC's own canConnect. Without interface names it " +
                 "connects only if there is one candidate or one clear material flow pair (output to input); otherwise it returns " +
                 "the candidates and you choose with interface_a / interface_b. Robot onto a Pick And Place Transport Controller: " +
-                "component_a = robot, component_b = controller (RobotPositioner <-> RobotPnP).",
+                "component_a = robot, component_b = controller (RobotPositioner <-> RobotPnP). A conveyor as component_b: the " +
+                "result says which way products run on it (flow); at a port that is both input and output (e.g. ioPort1 of a " +
+                "turntable or wrapper) give flow=a_to_b (outfeed) or b_to_a (infeed): a conveyor docked the wrong way round is " +
+                "docked again with its other end.",
                 Schema(
                     Prop("component_a", "string", "Component that stays in place", true),
                     Prop("component_b", "string", "Component that is docked", true),
                     Prop("interface_a", "string", "Interface of component_a (optional)"),
                     Prop("interface_b", "string", "Interface of component_b (optional)"),
-                    Prop("snap", "boolean", "false: connect logically only, do not move component_b (default true)"))));
+                    Prop("snap", "boolean", "false: connect logically only, do not move component_b (default true)"),
+                    Prop("flow", "string", "Conveyor as component_b: a_to_b = products run from component_a onto it (outfeed), " +
+                                           "b_to_a = from it into component_a (infeed)", false, "a_to_b", "b_to_a"))));
+
+            tools.Add(LibTool("vc_move_group", "move_group", false,
+                "Moves several components together by one delta in world coordinates: dx, dy, dz (mm) and rz (degrees, about " +
+                "the group's centre or pivot). Components attached to another component of the group (vc_list_components shows " +
+                "their parent) move with it and are not moved twice. Undoable with vc_undo.",
+                Schema(
+                    Prop("components", "array", "Names of the components", true),
+                    Prop("dx", "number", "mm"),
+                    Prop("dy", "number", "mm"),
+                    Prop("dz", "number", "mm"),
+                    Prop("rz", "number", "Rotation about the vertical axis in degrees"),
+                    Prop("pivot", "array", "rz: [x, y] in world mm (default: centre of the group)"))));
 
             tools.Add(LibTool("vc_disconnect", "disconnect", false,
                 "Disconnects the interfaces of a component (all of them or a specific one).",
