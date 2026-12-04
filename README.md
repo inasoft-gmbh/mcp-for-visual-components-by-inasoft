@@ -241,7 +241,7 @@ acceptable within your own network, over the internet only through a VPN. Reques
 
 ## Official setups
 
-Official setups are published only under GitHub Releases and are signed by Inasoft Systems GmbH (Authenticode, with
+Official setups are published only under [GitHub Releases](https://github.com/inasoft-gmbh/mcp-for-visual-components-by-inasoft/releases) and are signed by Inasoft Systems GmbH (Authenticode, with
 time stamp). Check the signature before you install: right-click the file > Properties > Digital Signatures, or in
 PowerShell `Get-AuthenticodeSignature <file>`. Each release also has a `.sha256` file with the checksum.
 

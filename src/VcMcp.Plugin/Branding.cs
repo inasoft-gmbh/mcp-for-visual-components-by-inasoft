@@ -25,7 +25,7 @@ namespace VcMcp
         public const string ContactEmail = "info@inasoft.ch";
 
         /// <summary>Public source code repository (empty until published).</summary>
-        public const string SourceUrl = "";
+        public const string SourceUrl = "https://github.com/inasoft-gmbh/mcp-for-visual-components-by-inasoft";
 
         /// <summary>Licence of the published source, e.g. "GNU AGPL v3" (empty: all rights reserved).</summary>
         public const string License = "GNU AGPL v3 (AGPL-3.0-only) with additional terms";
