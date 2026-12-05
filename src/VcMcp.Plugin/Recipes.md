@@ -384,6 +384,33 @@ Fixed rules; a run that skips one of them is not an acceptance.
     position. After a run `vc_palletize verify=true` checks the result: parts per pallet = positions, every part within
     1 mm / 1 deg of its position, no part stuck on the station (`accepted`). Check before the pallet reaches a sink that
     deletes it. If the per-position variant does not pass, use the plain pattern.
+11. Order of work. First the values that decide the targets: approach heights (`LinkDefaults::PickApproach` /
+    `PlaceApproach`), stack height (layers x part height), conveyor heights. Then place the robot, then check. Before the
+    first run, always: `vc_layout_check` -> `vc_check_reach` -> `vc_flow_diagnose` (configuration without a run) ->
+    `vc_simulation_run` without collision detection; the acceptance run with `detect_collisions=true` comes last.
+12. Stand height. `robot_stand stations=[pick, place] part_height_mm=...` without `pedestal_height` searches the stand
+    height with VC's IK: the height at which the robot reaches the grasp and approach points of every station, and the
+    lowest and highest layer of a pallet pattern, with the largest joint margin (`pedestal_height_from_stations` gives
+    the working range). Unreachable targets in `vc_check_reach` come with `correction`: the smallest tested change of the
+    base (`raise_mm`, `move_toward_targets_mm` along `direction_xy`, `new_base_world`). Check again afterwards.
+13. High pallet line (pallet conveyor or pallet top clearly above the floor, e.g. 750 mm and more). Rule of thumb for the
+    first estimate: flange height at the highest place point = top of the full stack + approach height + gripper
+    height; the robot must reach that point and the lowest grasp point (first layer, or the infeed) with the same
+    base height. A standard stand height (600 mm) is then usually too low: let `robot_stand stations=...` derive it,
+    and keep the approach above the full stack's top (rule 8).
+14. Stretch wrapper / turntable with infeed and outfeed in line (Stretch Wrapper Conveyor, VC 5.1; verified): set
+    `Ports=2` AND `EqualPortSpazing=true` BEFORE connecting. `Ports=2` alone keeps the 90 deg spacing
+    (`CustomPortSpazing`): the second port is then at the side, not opposite. With both: ioPort0 = infeed at
+    -TurnTableDiagonal/2 on the component's x axis, ioPort1 = outfeed at +TurnTableDiagonal/2; the origin is the
+    turntable centre, height `ConveyorHeight`. `TurnTableDiagonal` must be at least the diagonal of the pallet with its
+    load (e.g. a 1200 x 800 pallet: diagonal about 1440 mm, so 1600..1700 mm). Each port has the sections flowIn
+    (frame X axis inward) and flowOut (outward); `vc_connect` picks the section that puts the conveyor away from the
+    wrapper and reports a conveyor that overlaps a neighbour as error. Connect: infeed conveyor = component_a with
+    interface_a=OutInterface, wrapper = component_b with interface_b=ioPort0; then wrapper = component_a with
+    interface_a=ioPort1, outfeed = component_b. After changing ports, check connections again (rule 5).
+15. A process docked at a conveyor end takes the parts physically: its TransportIn Source must be "From Container".
+    `vc_connect` sets it when the process has one process; with several it warns. `vc_flow_diagnose` reports a process
+    at a conveyor end that waits for "From Previous Process".
 
 ## Pick and place with signal actions (tested)
 

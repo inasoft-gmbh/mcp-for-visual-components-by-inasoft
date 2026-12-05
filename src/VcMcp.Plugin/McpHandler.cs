@@ -573,9 +573,12 @@ namespace VcMcp
                     "everything upright and standing on something, carriers larger than what they carry, sizes that fit each other and the task, " +
                     "parameters in a sensible range, clearance, robots on the loading side of the stations they serve - robot_stand station=... " +
                     "places a robot in front of a machine) and fix what it reports - these principles hold in every domain, also where no " +
-                    "recipe exists (AGVs, workstations, modeled components); check reach with vc_check_reach, run without " +
-                    "collision detection, use vc_flow_diagnose when fewer parts arrive than expected, and only at the end run once with " +
-                    "detect_collisions as acceptance check. "  +
+                    "recipe exists (AGVs, workstations, modeled components). Set the values that decide the targets first (approach " +
+                    "heights PickApproach/PlaceApproach, stack height, conveyor heights), then place the robot (robot_stand stations=[pick, place] part_height_mm=... derives the stand height) and check reach with " +
+                    "vc_check_reach (its correction gives the tested change of height and distance). Fixed order before the first run: vc_layout_check -> vc_check_reach -> vc_flow_diagnose (it checks " +
+                    "the configuration without a run, e.g. a process at a conveyor end that waits for the wrong source) -> " +
+                    "vc_simulation_run without collision detection; vc_flow_diagnose again when fewer parts arrive than expected, and " +
+                    "only at the end run once with detect_collisions as acceptance check. "  +
                     "Put several steps into one vc_batch call to save round trips. " +
                     "Lengths are in millimetres, angles in degrees."
             };

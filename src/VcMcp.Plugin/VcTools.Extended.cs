@@ -83,7 +83,9 @@ namespace VcMcp
             // ---------------------------------------------------------------- Connecting
 
             tools.Add(LibTool("vc_list_interfaces", "interfaces", true,
-                "Lists the interfaces (plug and play) and signals of a component, including existing connections.",
+                "Lists the interfaces (plug and play) and signals of a component, including existing connections, and for every " +
+                "section the world position of its port frame and the direction of its X axis (sections[].world) - where a " +
+                "conveyor docks to a turntable, wrapper or machine port.",
                 Schema(Prop("component", "string", "Name of the component", true))));
 
             tools.Add(LibTool("vc_connect", "connect", false,
@@ -95,7 +97,11 @@ namespace VcMcp
                 "component_a = robot, component_b = controller (RobotPositioner <-> RobotPnP). A conveyor as component_b: the " +
                 "result says which way products run on it (flow). At a port that is both input and output (e.g. ioPort1 of a " +
                 "turntable or wrapper) the conveyor runs away from component_a (outfeed, the upstream convention); one docked " +
-                "the wrong way round is docked again with its other end ('corrected'). flow=b_to_a for an infeed. Components " +
+                "the wrong way round is docked again with its other end ('corrected'). flow=b_to_a for an infeed. A port with " +
+                "several sections (flowIn / flowOut of a wrapper or turntable port) is docked with the section that puts " +
+                "component_b away from component_a's centre; a conveyor that still lies over a neighbour afterwards is reported " +
+                "as error (overlap in mm). A process docked with its input at a conveyor end gets TransportIn Source " +
+                "'From Container' (process_source; with several processes a warning). Components " +
                 "that are already connected are reported (already_connected) instead of an error.",
                 Schema(
                     Prop("component_a", "string", "Component that stays in place", true),
@@ -119,10 +125,11 @@ namespace VcMcp
                     Prop("pivot", "array", "rz: [x, y] in world mm (default: centre of the group)"))));
 
             tools.Add(LibTool("vc_disconnect", "disconnect", false,
-                "Disconnects the interfaces of a component (all of them or a specific one).",
+                "Disconnects the interfaces of a component: all of them, one interface, or only the connections to another component.",
                 Schema(
                     Prop("component", "string", "Name of the component", true),
-                    Prop("interface", "string", "Disconnect only this interface"))));
+                    Prop("interface", "string", "Disconnect only this interface"),
+                    Prop("other", "string", "Disconnect only the connections to this component"))));
 
             tools.Add(LibTool("vc_connect_signals", "connect_signals", false,
                 "Wires a signal of one component to a signal of another (or disconnects it with disconnect=true).",

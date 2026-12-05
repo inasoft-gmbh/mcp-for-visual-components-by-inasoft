@@ -109,11 +109,22 @@ def interfaces(a):
                 connected = [i.ConnectedComponent.Name]
         except Exception:
             pass
+        sections = []
+        for s in i.Sections:
+            sec = {"name": s.Name, "fields": [f.Name for f in s.Fields], "frame": s.Frame.Name if s.Frame is not None else None}
+            try:
+                m = _frame_world(s)
+            except Exception:
+                m = None
+            if m is not None:
+                # where the port is and which way its frame points (X axis), in world coordinates
+                sec["world"] = {"x": _r(m.P.X), "y": _r(m.P.Y), "z": _r(m.P.Z), "rz": _r(m.WPR.Z),
+                                "x_axis": [_r(m.N.X), _r(m.N.Y), _r(m.N.Z)]}
+            sections.append(sec)
         out.append({
             "name": i.Name,
             "kind": "one-to-many" if isinstance(i, vb.vcOneToManyInterface) else "one-to-one",
-            "sections": [{"name": s.Name, "fields": [f.Name for f in s.Fields],
-                          "frame": s.Frame.Name if s.Frame is not None else None} for s in i.Sections],
+            "sections": sections,
             "connected_to": connected,
         })
     signals = []
@@ -121,7 +132,10 @@ def interfaces(a):
         if isinstance(b, vb.vcSignal):
             signals.append({"name": b.Name, "type": str(b.Type).split(".")[-1],
                             "connections": [(s.Component.Name + "." + s.Name) for s in b.Connections]})
-    return {"component": c.Name, "interfaces": out, "signals": signals}
+    m = c.WorldPositionMatrix
+    return {"component": c.Name, "origin_world": {"x": _r(m.P.X), "y": _r(m.P.Y), "z": _r(m.P.Z), "rz": _r(m.WPR.Z)},
+            "interfaces": out, "signals": signals,
+            "note": "sections[].world: position of the port frame and its X axis in world coordinates (mm)."}
 
 
 def _frame_world(section):
@@ -130,6 +144,92 @@ def _frame_world(section):
         return None
     return section.Interface.Node.WorldPositionMatrix * f.NodePositionMatrix
 
+
+def _away_from(ca, cb, m):
+    """Horizontal distance between component_a's box centre and component_b's box centre when component_b had matrix m."""
+    try:
+        ba = _box_world(ca.WorldPositionMatrix, ca.BoundingBox)
+        c = cb.BoundingBox.Center
+        p = m * vc.vcVector.new(c.X, c.Y, c.Z)
+        if ba is None:
+            q = ca.WorldPositionMatrix.P
+            ax, ay = q.X, q.Y
+        else:
+            ax, ay = (ba[0][0] + ba[1][0]) / 2.0, (ba[0][1] + ba[1][1]) / 2.0
+        return ((p.X - ax) ** 2 + (p.Y - ay) ** 2) ** 0.5
+    except Exception:
+        return 0.0
+
+
+def _conveyor_overlaps(cb, tol=30.0):
+    """Components whose boxes reach more than tol mm into conveyor cb in every axis (a conveyor docked over its neighbour)."""
+    try:
+        if not _is_conveyor(cb):
+            return []
+        mine = _box_world(cb.WorldPositionMatrix, cb.BoundingBox)
+        if mine is None:
+            return []
+        own = set(_carrier_chain(cb))
+        out = []
+        for o in _world().Components:
+            if o.Name == cb.Name or o.Name in own or cb.Name in _carrier_chain(o):
+                continue
+            b = _box_world(o.WorldPositionMatrix, o.BoundingBox)
+            if b is None:
+                continue
+            depth = min(min(mine[1][k], b[1][k]) - max(mine[0][k], b[0][k]) for k in range(3))
+            if depth > tol:
+                out.append("%s (%d mm)" % (o.Name, int(round(depth))))
+        return out
+    except Exception:
+        return []
+
+
+def _process_from_container(res, ca, cb, ia, ib):
+    """A process docked with its input at a conveyor end takes the products physically: its TransportIn must take them
+    'From Container'. With 'From Previous Process' (default of some processes) it takes one product and then waits.
+    One process: set; several processes: warn (which one takes the conveyor parts is the user's decision)."""
+    try:
+        def executor(c):
+            return next((b for b in c.Behaviors if "PROCESS_EXECUTOR" in str(b.Type)), None)
+        for conv, proc, pi in ((ca, cb, ib), (cb, ca, ia)):
+            # an inline process has a path too: a conveyor here is a component with a path and without processes
+            if not _is_conveyor(conv) or executor(conv) is not None:
+                continue
+            inp = _flow_interface(proc, False)
+            if inp is None or inp.Name != pi.Name:
+                continue
+            ex = executor(proc)
+            if ex is None:
+                continue
+            waiting = []
+            for p in ex.Processes:
+                tin = next((s for s in p.Statements if "TransportIn" in type(s).__name__), None)
+                if tin is not None and _prop_value(tin, "Source") == "From Previous Process":
+                    waiting.append((p, tin))
+            if not waiting:
+                return
+            if len(list(ex.Processes)) == 1:
+                p, tin = waiting[0]
+                _find_prop(tin, "Source").Value = "From Container"
+                res["process_source"] = ("%s.%s: TransportIn Source set from 'From Previous Process' to 'From Container', so that "
+                                         "it takes the products %s brings." % (proc.Name, p.Name, conv.Name))
+            else:
+                _add_warning(res, "%s is docked at conveyor %s, but its process(es) %s take products 'From Previous Process': "
+                                  "they wait for a transport link. Set the TransportIn Source of the process that takes the "
+                                  "conveyor parts to 'From Container' (vc_process_edit)." % (
+                                      proc.Name, conv.Name, ", ".join(p.Name for p, t in waiting)))
+            return
+    except Exception:
+        pass
+
+
+def rename_component(a):
+    """Renames a component (used by vc_add_component when VC's C# API refuses a name right after loading a model that
+    brings attached components; the Python API accepts it)."""
+    c = _comp(_need(a, "component"))
+    c.Name = _need(a, "name")
+    return {"name": c.Name}
 
 def connect(a):
     """Connects two components via their interfaces. component_b is snapped (if snap is set) onto component_a."""
@@ -196,18 +296,30 @@ def connect(a):
     before_m = vc.vcMatrix.new(cb.PositionMatrix)
     moved = False
     if snap and len(ia.Sections) > 0 and len(ib.Sections) > 0:
-        fa = _frame_world(ia.Sections[0])
-        fb = _frame_world(ib.Sections[0])
-        if fa is not None and fb is None:
-            # no frame on component_b's side (e.g. a robot's RobotPositioner): its origin goes onto the frame of
-            # component_a, as VC's plug and play does; otherwise a robot stays inside its pedestal
-            fb = cb.WorldPositionMatrix
-        if fa is not None and fb is not None:
-            inv_wb = cb.WorldPositionMatrix
-            inv_wb.invert()
-            fb_local = inv_wb * fb          # frame of B in coordinates of B
-            fb_local.invert()
-            cb.PositionMatrix = fa * fb_local
+        # a port with several sections (flowIn / flowOut of a wrapper or turntable port: same point, opposite X axes)
+        # gives several poses; the first section put an outfeed back over the wrapper and the infeed (seen: rz=180).
+        # Take the pose that puts component_b farthest away from component_a's centre
+        cands = []
+        for sa in ia.Sections:
+            fa = _frame_world(sa)
+            if fa is None:
+                continue
+            for sb in ib.Sections:
+                fb = _frame_world(sb)
+                if fb is None:
+                    # no frame on component_b's side (e.g. a robot's RobotPositioner): its origin goes onto the frame
+                    # of component_a, as VC's plug and play does; otherwise a robot stays inside its pedestal
+                    fb = cb.WorldPositionMatrix
+                inv_wb = cb.WorldPositionMatrix
+                inv_wb.invert()
+                fb_local = inv_wb * fb          # frame of B in coordinates of B
+                fb_local.invert()
+                cands.append(fa * fb_local)
+        if cands:
+            best = cands[0]
+            if len(cands) > 1:
+                best = max(cands, key=lambda m: _away_from(ca, cb, m))
+            cb.PositionMatrix = best
             cb.update()
             moved = True
 
@@ -226,7 +338,16 @@ def connect(a):
         res["warning"] = ("%s is tilted after snapping (rx=%g, ry=%g): probably the wrong interface pair. Check other_candidates "
                           "or give interface_a / interface_b." % (cb.Name, after["rx"], after["ry"]))
     turned = _conveyor_direction(a, ca, cb, ia, ib, res, before_m, already is not None)
-    return turned if turned is not None else res
+    res = turned if turned is not None else res
+    if ok and not a.get("_flow_retry"):
+        _process_from_container(res, ca, cb, ia, ib)
+    if moved and not a.get("_flow_retry"):
+        hits = _conveyor_overlaps(cb)
+        if hits:
+            res["error"] = ("%s overlaps %s after docking: it lies over its neighbour instead of running away from it. Check "
+                            "the interface pair (interface_a / interface_b, flow) and the pose with vc_layout_check." % (
+                                cb.Name, ", ".join(hits)))
+    return res
 
 
 def _linked_names(i):
@@ -390,18 +511,41 @@ def move_group(a):
 
 
 def disconnect(a):
-    c = _comp(a.get("component"))
+    cname = a.get("component") or a.get("component_a")
+    if not cname:
+        raise ValueError("vc_disconnect: give 'component' (the component whose connections are removed), optionally "
+                         "'interface' (only this interface) or 'other' (only the connections to this component).")
+    c = _comp(cname)
     name = a.get("interface")
+    other = a.get("other") or a.get("component_b")
+    partner = _comp(other) if other else None
     done = []
     for i in _interfaces(c):
         if name and i.Name != name:
             continue
         try:
-            if i.IsConnected and i.disconnect():
+            if not i.IsConnected:
+                continue
+            if partner is None:
+                if i.disconnect():
+                    done.append(i.Name)
+                continue
+            if isinstance(i, vb.vcOneToManyInterface):
+                # disconnect from the partner's side: only that one connection goes
+                for j in _interfaces(partner):
+                    try:
+                        if j.IsConnected and not isinstance(j, vb.vcOneToManyInterface) and j.ConnectedComponent == c and j.disconnect():
+                            done.append("%s (%s.%s)" % (i.Name, partner.Name, j.Name))
+                    except Exception:
+                        pass
+            elif i.ConnectedComponent == partner and i.disconnect():
                 done.append(i.Name)
         except Exception:
             pass
-    return {"component": c.Name, "disconnected": done}
+    res = {"component": c.Name, "disconnected": done}
+    if not done:
+        res["note"] = "Nothing was connected%s." % ((" to " + partner.Name) if partner else "" ) + (" (interface %s)" % name if name else "")
+    return res
 
 
 def _signal(component, name):
@@ -5258,6 +5402,25 @@ def pm_resources(a):
         applied.update(motion["applied"])
         if motion.get("links"):
             out["links_updated"] = motion["links"]
+        # the stand's height from the stations it serves (a high pallet line needs a higher stand than the default)
+        names = a.get("stations") or ([a["station"]] if a.get("station") else [])
+        if isinstance(names, str):
+            names = [names]
+        if names and a.get("pedestal_height") is None:
+            part_h = float(a.get("part_height_mm") if a.get("part_height_mm") is not None else 200)
+            appr = float(a.get("approach_mm") if a.get("approach_mm") is not None else 300)
+            found = _best_stand_height(robot, names, part_h, appr)
+            if found.get("height_mm") is not None:
+                height = float(found["height_mm"])
+                p = _find_prop(ctrl, "PedestalHeight")
+                if p is not None:
+                    p.Value = height
+                    applied["PedestalHeight"] = height
+                ctrl.update()
+                robot.WorldPositionMatrix = _matrix({"x": x, "y": y, "z": height, "rx": 0, "ry": 0, "rz": rz})
+                robot.update()
+                out["robot_pose"] = _pose(robot.WorldPositionMatrix)
+            out["pedestal_height_from_stations"] = found
         warn = _reach_warning(robot)
         if warn:
             out["warning"] = warn
@@ -5282,6 +5445,64 @@ def pm_resources(a):
         w.LayoutModified = True
         return {"controller": ctrl_info(ctrl), "disconnected": done, "deleted": bool(a.get("delete"))}
     raise ValueError("Unknown action. Allowed: list, create_controller, add, remove")
+
+
+def _best_stand_height(robot, names, part_h, approach, lo=200, hi=2000, step=50):
+    """Height of the robot base above the floor (= pedestal height) at which the robot reaches the grasp and approach
+    points of every station (and the lowest and highest layer of a pattern) with the largest joint margin: the middle
+    of the heights that work, not the edge. The robot is not moved; the joint values are restored."""
+    import vcRobotics as vr
+    c, rc, _ = _robot(robot.Name)
+    joints = list(rc.Joints)
+    seed = [j.CurrentValue for j in joints]
+    tools = list(rc.Tools)
+    tool = tools[-1].Name if tools else ""
+    root = c.WorldPositionMatrix
+    base_pts, pats = [], []
+    for n in names:
+        comp = _comp(n)
+        f, _ = _product_frame_world(comp)
+        base_pts.append((f.P.X, f.P.Y, f.P.Z + part_h))
+        base_pts.append((f.P.X, f.P.Y, f.P.Z + part_h + approach))
+        pat = _pattern_positions(comp)
+        if pat is not None:
+            pats.append(pat)
+    pts = _reach_points(base_pts, pats, part_h, approach, root)
+    ok_heights, best = [], None
+    try:
+        for h in range(int(lo), int(hi) + 1, int(step)):
+            m = vc.vcMatrix.new(root)
+            m.P = vc.vcVector.new(root.P.X, root.P.Y, float(h))
+            inv = vc.vcMatrix.new(m)
+            inv.invert()
+            margin = None
+            for x, y, z in pts:
+                e, q, _ = _reach_entry(c, rc, inv, m, joints, seed, tool, vr, x, y, z)
+                if q is None:
+                    margin = None
+                    break
+                margin = e.get("joint_margin", 0) if margin is None else min(margin, e.get("joint_margin", 0))
+            if margin is not None:
+                ok_heights.append(h)
+                if best is None or margin > best[1] + 1e-9:
+                    best = (h, margin)
+    finally:
+        for j, v in zip(joints, seed):
+            j.CurrentValue = v
+    top = max(p[2] for p in pts) if pts else 0
+    res = {"stations": names, "part_height_mm": part_h, "approach_mm": approach, "points_checked": len(pts),
+           "highest_point_z_mm": _r(top)}
+    if best is None:
+        res["height_mm"] = None
+        res["note"] = ("No stand height between %d and %d mm reaches every station point from this position: move the "
+                       "stand (vc_check_reach suggests where) or choose a robot with a larger reach." % (lo, hi))
+        return res
+    res["height_mm"] = best[0]
+    res["joint_margin"] = _r(best[1])
+    res["reachable_heights_mm"] = [min(ok_heights), max(ok_heights)]
+    res["note"] = ("Stand height %d mm: of the heights %d..%d mm that reach every point of these stations, the one with the "
+                   "largest joint margin; set as PedestalHeight." % (best[0], min(ok_heights), max(ok_heights)))
+    return res
 
 
 def _set_pnp_motion(ctrl, motion=None, approach_mm=None):
@@ -6414,6 +6635,73 @@ def _transfer_check(c, ctrl, inv, root, tool, motion, a_pt, b_pt, samples, vr):
     return res
 
 
+def _reach_points(names_pts, patterns, part_h, approach, root, cap=6):
+    """The points that decide the robot's position: grasp and approach of every target, and of a pattern the place
+    positions farthest from and nearest to the robot in its lowest and highest layer."""
+    pts = list(names_pts)
+    for pat in patterns:
+        h = pat["step"][2] if pat["step"][2] > 1 else part_h
+        pos = [p for _, p in pat["positions"]]
+        if not pos:
+            continue
+        zs = sorted(set(round(p[2], 1) for p in pos))
+        for zl in (zs[0], zs[-1]):
+            layer = sorted((p for p in pos if abs(p[2] - zl) < 0.5),
+                           key=lambda p: (p[0] - root.P.X) ** 2 + (p[1] - root.P.Y) ** 2)
+            for x, y, z in layer[-cap // 2:] + layer[:1]:
+                pts.append((x, y, z + h))
+                pts.append((x, y, z + h + approach))
+    return pts
+
+
+def _reach_correction(c, ctrl, root, joints, seed, tool, vr, pts, toward, limit_s=30.0):
+    """Smallest change of the robot base (raise by dz, move by s along the horizontal direction toward the targets) that
+    makes every point reachable: coarse search in 100 mm steps ordered by |dz| + |s|, then refined in 25 mm steps.
+    Returns (dz, s, checked) or (None, None, checked)."""
+    import time
+    t0 = time.time()
+    ux, uy = toward
+    order = list(range(len(pts)))
+    checked = [0]
+
+    def ok_at(dz, s):
+        checked[0] += 1
+        m = vc.vcMatrix.new(root)
+        m.P = vc.vcVector.new(root.P.X + ux * s, root.P.Y + uy * s, root.P.Z + dz)
+        inv = vc.vcMatrix.new(m)
+        inv.invert()
+        for k, idx in enumerate(order):
+            x, y, z = pts[idx]
+            _, q, _ = _reach_entry(c, ctrl, inv, m, joints, seed, tool, vr, x, y, z)
+            if q is None:
+                order.insert(0, order.pop(k))      # the point that failed is tried first next time
+                return False
+        return True
+
+    grid = sorted(((dz, s) for dz in range(-500, 1001, 100) for s in range(-1500, 1501, 100) if (dz, s) != (0, 0)),
+                  key=lambda v: (abs(v[0]) + abs(v[1]), abs(v[1])))
+    found = None
+    for dz, s in grid:
+        if time.time() - t0 > limit_s:
+            break
+        if ok_at(dz, s):
+            found = (dz, s)
+            break
+    if found is None:
+        return None, None, checked[0]
+    # refine: step back toward the current position in 25 mm steps while it still reaches everything
+    dz, s = found
+    for _ in range(8):
+        better = False
+        for ndz, ns in ((dz - 25 * (dz > 0) + 25 * (dz < 0), s), (dz, s - 25 * (s > 0) + 25 * (s < 0))):
+            if (ndz, ns) != (dz, s) and (ndz, ns) != (0, 0) and time.time() - t0 < limit_s and ok_at(ndz, ns):
+                dz, s, better = ndz, ns, True
+                break
+        if not better:
+            break
+    return dz, s, checked[0]
+
+
 def check_reach(a):
     """Checks before the first run whether a robot reaches its pick and place stations from above: the grasp point
     on top of the part and the approach point above it, tool pointing down, with VC's inverse kinematics; and the
@@ -6447,7 +6735,7 @@ def check_reach(a):
     # J1's zero direction and sense differ between makers: measured on this model (J1 turned 5 deg and set back)
     conv = _j1_measure(c, ctrl)
     out, points = [], []
-    patterns = []
+    patterns, patterns_raw = [], []
     for n in names:
         comp = _comp(n)
         frame, fname = _product_frame_world(comp)
@@ -6466,6 +6754,7 @@ def check_reach(a):
         if a.get("pattern_positions", True) is not False:
             pat = _pattern_positions(comp, a.get("pattern_frame") if len(names) == 1 or a.get("pattern_frame_target") in (None, comp.Name) else None)
             if pat is not None:
+                patterns_raw.append(pat)
                 res["pattern"] = _check_pattern(c, ctrl, inv, root, joints, seed, tool, vr, pat, part_h, approach)
                 patterns.append((comp.Name, res["pattern"]))
         out.append(res)
@@ -6526,12 +6815,63 @@ def check_reach(a):
         else:
             result["hint"] = ("Not reachable from above: %s. Move the robot closer (about half to two thirds of its reach away), "
                               "raise it on a stand if the targets are high above its base, or choose a robot with a larger reach." % ", ".join(bad))
+            if a.get("suggest_correction", True) is not False:
+                _add_correction(result, a, c, ctrl, root, joints, seed, tool, vr, out, patterns_raw, part_h, approach, bad)
     if any(not _is_number(j.MinValue) or not _is_number(j.MaxValue) for j in joints):
         result["coupled_limits"] = "This robot has coupled joint limits (e.g. J3 depends on J2); they were evaluated at every pose."
     warn = _reach_warning(c)
     if warn:
         result["warning"] = warn
     return result
+
+
+def _add_correction(result, a, c, ctrl, root, joints, seed, tool, vr, out, patterns_raw, part_h, approach, bad):
+    """C7 of a test report: instead of 'move closer / raise it', the concrete change of the robot base."""
+    base_pts = []
+    for r in out:
+        comp = _comp(r["target"])
+        frame, _ = _product_frame_world(comp)
+        base_pts.append((frame.P.X, frame.P.Y, frame.P.Z + part_h))
+        base_pts.append((frame.P.X, frame.P.Y, frame.P.Z + part_h + approach))
+    pts = _reach_points(base_pts, patterns_raw, part_h, approach, root)
+    # direction: toward the unreachable targets (their mean position), horizontal
+    sx = sy = 0.0
+    for r in out:
+        if r["target"] in bad:
+            f, _ = _product_frame_world(_comp(r["target"]))
+            sx += f.P.X - root.P.X
+            sy += f.P.Y - root.P.Y
+    L = math.hypot(sx, sy)
+    if L < 1e-6:
+        return
+    ux, uy = sx / L, sy / L
+    saved = [j.CurrentValue for j in joints]
+    try:
+        dz, s, n = _reach_correction(c, ctrl, root, joints, seed, tool, vr, pts, (ux, uy),
+                                     float(a.get("correction_time_s") or 30.0))
+    finally:
+        for j, v in zip(joints, saved):
+            j.CurrentValue = v
+    stand = _carrier_chain(c)
+    if dz is None:
+        result["correction"] = {"found": False, "poses_checked": n,
+                                "text": "No base position within -500..+1000 mm height and +-1500 mm toward %s reaches every "
+                                        "point: choose a robot with a larger reach or split the targets." % ", ".join(bad)}
+        return
+    corr = {"found": True, "raise_mm": dz, "move_toward_targets_mm": s, "direction_xy": [_r(ux), _r(uy)],
+            "toward": bad, "poses_checked": n,
+            "new_base_world": {"x": _r(root.P.X + ux * s), "y": _r(root.P.Y + uy * s), "z": _r(root.P.Z + dz)}}
+    parts = []
+    if dz:
+        parts.append("%s by %d mm" % (("raise the stand %s" % stand[0]) if stand and dz > 0 else
+                                      ("lower the stand %s" % stand[0]) if stand else
+                                      "raise the robot (on a stand)" if dz > 0 else "lower the robot", abs(dz)))
+    if s:
+        parts.append("move it %d mm %s %s (dx=%d, dy=%d)" % (abs(s), "toward" if s > 0 else "away from", ", ".join(bad),
+                                                            round(ux * s), round(uy * s)))
+    corr["text"] = ("Smallest change found that reaches every grasp, approach and pattern point: %s. Check again with "
+                    "vc_check_reach afterwards (other targets may move out of reach)." % " and ".join(parts))
+    result["correction"] = corr
 
 
 # ---------------------------------------------------------------- Modeling helpers (features, properties, links)

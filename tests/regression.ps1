@@ -959,6 +959,44 @@ Test-Step "Palletize label_outward: one TransportIn per position into turned fra
     Assert ($ins2.Count -eq 1 -and @($again.statements | Where-Object { $_.type -eq "TransportPatternIn" }).Count -eq 1) "back to the pattern: $($again.statements | ConvertTo-Json -Depth 3 -Compress)"
     "rotations $($r.rotations_deg -join ','), back to the pattern"
 }
+Test-Step "Wrapper in line: name, ports, outfeed away from the centre, process source, reach correction, stand height" {
+    Call "vc_new_layout" @{ discard_changes = $true } | Out-Null
+    Call "vc_add_component" @{ path = $conveyorModel; name = "In" } | Out-Null
+    # the model loads attached child components (plastic wrap): the name goes to the wrapper itself
+    $w = Call "vc_add_component" @{ path = "$vcm\Conveyors\Stretch Wrapper Conveyor.vcmx"; name = "Wrapper"; x = 3000 }
+    Assert (@($w.loaded | Where-Object name -eq "Wrapper").Count -eq 1) "name: $($w.loaded | ConvertTo-Json -Compress)"
+    Call "vc_props" @{ write = @{ Wrapper = [ordered]@{ Ports = 2; EqualPortSpazing = $true; TurnTableDiagonal = 1600 } } } | Out-Null
+    $i = Call "vc_list_interfaces" @{ component = "Wrapper" }
+    $p1 = ($i.interfaces | Where-Object name -eq "ioPort1").sections[0].world
+    Assert ([math]::Abs($p1.x - 3800) -lt 1 -and [math]::Abs($p1.y) -lt 1) "ioPort1 world: $($p1 | ConvertTo-Json -Compress)"
+    Call "vc_connect" @{ component_a = "In"; component_b = "Wrapper"; interface_a = "OutInterface"; interface_b = "ioPort0" } | Out-Null
+    Call "vc_add_component" @{ path = $conveyorModel; name = "Out"; y = 3000 } | Out-Null
+    $o = Call "vc_connect" @{ component_a = "Wrapper"; component_b = "Out"; interface_a = "ioPort1"; flow = "a_to_b" }
+    $wx = (Call "vc_list_interfaces" @{ component = "Wrapper" }).origin_world.x
+    Assert ($o.interface_b -eq "Out.InInterface" -and [math]::Abs($o.component_b_pose.rz) -lt 1 -and $o.component_b_pose.x -gt $wx + 700 -and -not $o.error) "outfeed: $($o | ConvertTo-Json -Compress)"
+    Call "vc_add_component" @{ path = $processModel; name = "Proc"; y = 3000 } | Out-Null
+    $pc = Call "vc_connect" @{ component_a = "Out"; component_b = "Proc" }
+    Assert ($pc.process_source -match "From Container") "process source: $($pc | ConvertTo-Json -Compress)"
+    $d = Call "vc_disconnect" @{ component_a = "Out"; other = "Proc" }
+    Assert (@($d.disconnected).Count -ge 1) "disconnect: $($d | ConvertTo-Json -Compress)"
+    $err = $null; try { Call "vc_disconnect" @{ name = "Out" } | Out-Null } catch { $err = "$_" }
+    Assert ($err -match "component") "disconnect error names the parameters: $err"
+    Call "vc_connect" @{ component_a = "Out"; component_b = "Proc" } | Out-Null
+    # robot too far away: correction, then stand height from the stations
+    Call "vc_add_component" @{ path = $robotModel; name = "Robot" } | Out-Null
+    Call "vc_set_property" @{ component = "Robot"; property = "Reach"; value = 1600 } | Out-Null
+    Call "vc_add_component" @{ path = "$vcm\Transport Controllers\Pick And Place Transport Controller.vcmx"; name = "PnP" } | Out-Null
+    $px = (Call "vc_list_interfaces" @{ component = "Proc" }).origin_world.x
+    Call "vc_pm_resources" @{ action = "robot_stand"; controller = "PnP"; robot = "Robot"; x = $px; y = -1900; rz = 90; pedestal_height = 600 } | Out-Null
+    $c = Call "vc_check_reach" @{ component = "Robot"; targets = @("Proc", "Out") }
+    Assert (-not $c.all_reachable -and $c.correction.found -and $c.correction.move_toward_targets_mm -gt 0) "correction: $($c.correction | ConvertTo-Json -Compress)"
+    $nb = $c.correction.new_base_world
+    $s = Call "vc_pm_resources" @{ action = "robot_stand"; controller = "PnP"; robot = "Robot"; x = $nb.x; y = $nb.y; rz = 90; stations = @("Proc", "Out"); part_height_mm = 200 }
+    Assert ($s.pedestal_height_from_stations.height_mm -ne $null) "stand height: $($s.pedestal_height_from_stations | ConvertTo-Json -Compress)"
+    $c2 = Call "vc_check_reach" @{ component = "Robot"; targets = @("Proc", "Out") }
+    Assert $c2.all_reachable "after stand height: $($c2.targets | ForEach-Object { "$($_.target) $($_.grasp.reachable)/$($_.approach.reachable)" })"
+    "outfeed rz=$($o.component_b_pose.rz) x=$($o.component_b_pose.x), correction $($c.correction.move_toward_targets_mm) mm, stand $($s.pedestal_height_from_stations.height_mm) mm"
+}
 
 # ---------------------------------------------------------------- report
 

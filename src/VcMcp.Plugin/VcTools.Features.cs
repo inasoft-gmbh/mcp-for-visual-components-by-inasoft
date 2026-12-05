@@ -397,7 +397,9 @@ namespace VcMcp
                 "approach), with the full stack's height and the clearance of the carried part above the parts of the same layer. " +
                 "Targets outside J1's range (e.g. behind the robot) are named with the turn of the robot that brings all targets " +
                 "inside with the smallest J1 swing (j1.suggestion), instead of 'move closer'. J1's zero direction and sense are " +
-                "measured on the model (J1 turned 5 deg and set back, j1_convention), not assumed. " +
+                "measured on the model (J1 turned 5 deg and set back, j1_convention), not assumed. Other unreachable targets get " +
+                "correction: the smallest tested change of the base (raise_mm = stand higher, move_toward_targets_mm along " +
+                "direction_xy, new_base_world), found by a search over height and distance with the same IK. " +
                 "Use it after arranging a cell instead of waiting for 'out of reach' in a run.",
                 Schema(
                     Prop("component", "string", "Name of the robot", true),
@@ -411,7 +413,9 @@ namespace VcMcp
                     Prop("pattern_frame", "string", "Frame of the station the pattern starts from (default: the TransportPatternIn's " +
                                                     "ProductPositionFrame, else the station's product frame; the result names it in frame_source)"),
                     Prop("pattern_frame_target", "string", "With several pattern stations among the targets: the one pattern_frame belongs to"),
-                    Prop("tool", "string", "Tool frame name (default: the robot's last tool frame)"))));
+                    Prop("tool", "string", "Tool frame name (default: the robot's last tool frame)"),
+                    Prop("suggest_correction", "boolean", "Search the smallest change of the base (height, distance) for unreachable targets (default true)"),
+                    Prop("correction_time_s", "number", "Time limit of that search in seconds (default 30)"))));
 
             tools.Add(LibTool("vc_robot_placement", "robot_placement", false,
                 "Searches a floor position (and rotation) for a robot from which all targets of its program are reachable (VC's " +
@@ -486,7 +490,11 @@ namespace VcMcp
                     Prop("x", "number", "robot_stand: position in mm"),
                     Prop("y", "number", "robot_stand: position in mm"),
                     Prop("rz", "number", "robot_stand: rotation in degrees"),
-                    Prop("pedestal_height", "number", "robot_stand: height of the stand in mm (default 600)"),
+                    Prop("pedestal_height", "number", "robot_stand: height of the stand in mm (default: derived from stations, else 600)"),
+                    Prop("stations", "array", "robot_stand: the stations the robot serves (pick and place; default: station). Without " +
+                         "pedestal_height the stand height is derived from them: the height at which the robot reaches the grasp and " +
+                         "approach points of every station (and the lowest and highest layer of a pallet pattern) with the largest joint margin"),
+                    Prop("part_height_mm", "number", "robot_stand with stations: height of the part in mm (default 200)"),
                     Prop("home", "string", "robot_stand: start/home pose of a 6-axis robot: standard (forearm horizontal), retracted (arm folded " +
                          "back, default with station - keeps the arm out of the machine while it works) or false to keep the pose. AutoHoming " +
                          "returns to it after every transport."),

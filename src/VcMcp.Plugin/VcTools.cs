@@ -179,7 +179,7 @@ namespace VcMcp
                 InputSchema = Schema(
                     Prop("path", "string", "File path or URI of the .vcmx file", true),
                     Prop("x", "number", "X in mm"), Prop("y", "number", "Y in mm"), Prop("z", "number", "Z in mm"),
-                    Prop("name", "string", "New name for the component (only if exactly one is loaded)")),
+                    Prop("name", "string", "New name for the component (the top one if the model brings attached components, e.g. a wrapper with its film)")),
                 Handler = AddComponent
             });
 
@@ -1216,19 +1216,49 @@ print('\n'.join(_out))
 
             var position = new Vector3(Num(a, "x") ?? 0, Num(a, "y") ?? 0, Num(a, "z") ?? 0);
             string newName = Str(a, "name");
+            string nameRefused = null, keptName = null;
+            ISimComponent renamed = null;
             // One undo entry: undo removes the loaded components, redo restores them (with the new name)
             ISimComponent[] loaded = UndoHelper.Run(scope =>
             {
                 ISimComponent[] result = App.LoadLayout(uri, position);
                 if (result != null && result.Length > 0)
                 {
-                    if (!string.IsNullOrEmpty(newName) && result.Length == 1) result[0].Name = newName;
+                    if (!string.IsNullOrEmpty(newName))
+                    {
+                        // a model may bring attached components (e.g. a wrapper with its film): the name goes to the one on top
+                        List<ISimComponent> roots = result.Where(c => !result.Any(o => o != c && IsAttachedTo(c, o))).ToList();
+                        // VC refuses some names ("must be unique within all components and layouts") even in an empty
+                        // layout, e.g. a name used inside the model: keep its own name and say so, instead of an error
+                        // that leaves the loaded component in the layout
+                        if (roots.Count == 1)
+                        {
+                            try { roots[0].Name = newName; }
+                            catch (Exception ex) { nameRefused = ex.Message; keptName = roots[0].Name; renamed = roots[0]; }
+                        }
+                    }
                     UndoHelper.AddCreated(scope, World, result);
                 }
                 return result;
             });
             if (loaded == null || loaded.Length == 0)
                 return ToolResult.FromText("No component was loaded. See vc_get_messages.", true);
+
+            if (renamed != null)
+            {
+                // seen with a wrapper model that brings attached components: refused inside the load, accepted afterwards
+                try { renamed.Name = newName; nameRefused = null; }
+                catch (Exception ex)
+                {
+                    // VC's Python API accepts the same name at once (C# checks it against the model's own layout)
+                    try
+                    {
+                        PythonRunner.Call("rename_component", new JObject { ["component"] = renamed.Name, ["name"] = newName });
+                        nameRefused = renamed.Name == newName ? null : ex.Message;
+                    }
+                    catch (Exception ex2) { nameRefused = ex.Message + " / " + ex2.Message; }
+                }
+            }
 
             var arr = new JArray();
             foreach (ISimComponent c in loaded)
@@ -1237,7 +1267,11 @@ print('\n'.join(_out))
                 o.AddFirst(new JProperty("name", c.Name));
                 arr.Add(o);
             }
-            return ToolResult.FromJson(new JObject { ["loaded"] = arr });
+            var res = new JObject { ["loaded"] = arr };
+            if (nameRefused != null)
+                res["warning"] = "VC refused the name '" + newName + "' (" + nameRefused + "); the component keeps the name '" +
+                                 keptName + "'. Use that name, or delete it and load it again with another name.";
+            return ToolResult.FromJson(res);
         }
 
         // ---------------------------------------------------------------- Layout

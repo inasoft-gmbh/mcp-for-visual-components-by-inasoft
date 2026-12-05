@@ -94,8 +94,8 @@
     {
       "match": "manipulatePorts|scomp\\[0\\]",
       "wrong": "changing Ports / EqualPortSpazing of a wrapper or turntable model (e.g. Stretch Wrapper Conveyor)",
-      "hint": "The component script of such catalog models re-creates the interfaces when the ports change: existing connections are dropped without a message, and manipulatePorts fails with IndexError (scomp[0]) when nothing is selected in VC. Change the ports first, then connect (vc_connect) and check with vc_list_interfaces; vc_props reports lost_connections.",
-      "example": "vc_props write={\"Wrapper\": {\"Ports\": 2}}  ->  vc_connect component_a=\"Wrapper\" component_b=\"Outfeed\" flow=\"a_to_b\""
+      "hint": "The component script of such catalog models re-creates the interfaces when the ports change: existing connections are dropped without a message, and manipulatePorts fails with IndexError (scomp[0]) when nothing is selected in VC. Change the ports first, then connect (vc_connect) and check with vc_list_interfaces; vc_props reports lost_connections. For infeed and outfeed in line set Ports=2 AND EqualPortSpazing=true (Ports=2 alone keeps the 90 deg spacing): ioPort0 at -TurnTableDiagonal/2, ioPort1 at +TurnTableDiagonal/2.",
+      "example": "vc_props write={\"Wrapper\": {\"Ports\": 2, \"EqualPortSpazing\": true}}  ->  vc_connect component_a=\"Wrapper\" component_b=\"Outfeed\" flow=\"a_to_b\""
     },
     {
       "match": "(?!)",
