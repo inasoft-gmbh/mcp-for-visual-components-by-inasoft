@@ -200,13 +200,17 @@ Where things are:
 - **Robot transfers and the acceptance run**: the Pick And Place Transport Controller drives the whole transfer with its
   ApproachMotion. robot_stand and vc_transport_link set PTP and at least 300 mm approach height; LIN between stations more
   than 90 deg apart is warned about (also by vc_layout_check). vc_check_reach checks every place position of a palletizing
-  pattern, names targets outside J1's range with the turn of the robot that fixes it, evaluates coupled joint limits such as
+  pattern (frame_source names the frame the pattern starts from, pattern_frame sets it), measures J1's zero direction and
+  sense on the model (J1 turned 5 deg and set back: KUKA turns clockwise, ABB counterclockwise), names targets outside J1's
+  range with the turn of the robot that fixes it, evaluates coupled joint limits such as
   `max(J2-65,-20)` and samples the transfer with the controller's motion type. vc_simulation_run with detect_collisions is
   the acceptance run: it switches VC's joint limit value test on and reports violations as errors (`acceptance_passed`).
 - **Process Modeling knowledge** lives in the server: the tested conveyor cell recipe in `vc_recipes`, a pointer to it in the
   server instructions, `vc_flow_diagnose`, and transport links that go into the flow group whose flow uses them.
 - **Domains**: tested cells for AGV, worker, machine tending (robot in front of the machine door: robot_stand station=...,
   retracted home pose, AutoHoming) and palletizing (`vc_palletize`, low roller pallet line, labels outward per position) in the recipe and the regression test.
+  `vc_palletize verify=true` checks after a run that every pallet holds its parts at the expected poses (1 mm, 1 deg) and
+  that no part is stuck on the station; robots without a Reach property get an `ik_estimate` (flange down, nine heights).
 - **Script scheduler and reset**: changing a component script while the simulation is paused used to break VC's scheduler
   ("Invalid use of schedule"); the server resets first and removes orphaned script modules on every reset and run start.
   `vc_run_python` warns about layout changes at t > 0 (`reset=true` resets first) and can run as a component-level

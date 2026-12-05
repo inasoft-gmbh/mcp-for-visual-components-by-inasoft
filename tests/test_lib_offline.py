@@ -136,9 +136,34 @@ class J1Tests(unittest.TestCase):
         # robot at rz=90, pick at world 270 deg (behind), place at world 0 deg; J1 +-165
         sug = L["_j1_turn"]([("Pick", -90.0), ("Place", 0.0)], -165.0, 165.0, 90.0)
         self.assertIsNotNone(sug)
-        after = sug["angles_after_deg"]
+        after = sug["j1_after_deg"]
         self.assertTrue(all(-160 <= v <= 160 for v in after.values()), after)
         self.assertEqual(sug["j1_swing_deg"], 90.0)                  # the short way round
+
+    def test_convention_counterclockwise_and_clockwise(self):
+        # flange at 30 deg with J1 = 0, turned to 35 deg by J1 = +5: zero 30, counterclockwise
+        self.assertEqual(L["_j1_convention"](30.0, 35.0, 0.0, 5.0), {"zero_deg": 30.0, "sense": 1})
+        # KUKA-like: J1 = 10 puts the flange at -10 deg, J1 = 15 at -15 deg: zero 0, clockwise
+        self.assertEqual(L["_j1_convention"](-10.0, -15.0, 10.0, 5.0), {"zero_deg": 0.0, "sense": -1})
+        # across +-180 and with a negative step at the upper limit
+        self.assertEqual(L["_j1_convention"](178.0, -177.0, 0.0, 5.0)["sense"], 1)
+        self.assertEqual(L["_j1_convention"](40.0, 35.0, 160.0, -5.0), {"zero_deg": -120.0, "sense": 1})
+
+    def test_convention_not_a_vertical_turn(self):
+        self.assertIsNone(L["_j1_convention"](30.0, 30.2, 0.0, 5.0))      # flange did not turn about z
+        self.assertIsNone(L["_j1_convention"](30.0, 50.0, 0.0, 5.0))      # turned far more than J1
+
+    def test_j1_value_with_convention(self):
+        v = L["_j1_value"]
+        self.assertEqual(v(45.0, 0.0, 1), 45.0)
+        self.assertEqual(v(45.0, 0.0, -1), -45.0)                      # clockwise J1: the same target needs -45
+        self.assertEqual(v(-170.0, 90.0, 1), 100.0)                    # zero towards +y
+
+    def test_turn_with_clockwise_j1(self):
+        # J1 clockwise, range -30 .. 170: a station at world 90 deg needs J1 = -90 with rz 0, outside the range
+        sug = L["_j1_turn"]([("Pick", 90.0)], -30.0, 170.0, 0.0, zero=0.0, sense=-1)
+        self.assertIsNotNone(sug)
+        self.assertTrue(-25 <= sug["j1_after_deg"]["Pick"] <= 165, sug)
 
     def test_no_orientation_fits(self):
         # three stations 120 deg apart cannot all be inside +-50
@@ -169,6 +194,30 @@ class PalletTests(unittest.TestCase):
             L["_pallet_rotations"]({"rotations": [0, 90, 180]}, [2, 1, 2], [1, 1, 1])
         with self.assertRaises(ValueError):
             L["_pallet_rotations"]({"orient": "sideways"}, [2, 1, 1], [1, 1, 1])
+
+
+class PalletVerifyTests(unittest.TestCase):
+    EXPECTED = [("PalPos_1", -150, -200, 144, 0, 0, 180), ("PalPos_2", 150, -200, 144, 0, 0, 0)]
+
+    def test_parts_in_place(self):
+        rows, wd, wa, outside, dup = L["_match_positions"](
+            [("Box 1", -150.4, -200, 144, 0, 0, -179.6), ("Box 2", 150, -199.5, 144, 0, 0, 0.3)], self.EXPECTED, 1.0, 1.0)
+        self.assertEqual([r["position"] for r in rows], ["PalPos_1", "PalPos_2"])
+        self.assertEqual((outside, dup), ([], []))
+        self.assertLess(wa, 1.0)                                       # 180 and -179.6 are 0.4 deg apart
+
+    def test_turned_or_shifted_part_and_duplicate(self):
+        rows, wd, wa, outside, dup = L["_match_positions"](
+            [("Box 1", -150, -200, 144, 0, 0, 0), ("Box 2", -148, -200, 144, 0, 0, 180)], self.EXPECTED, 1.0, 1.0)
+        self.assertEqual(len(outside), 2)                              # wrong way round, 2 mm off
+        self.assertEqual(dup, ["PalPos_1"])
+
+    def test_product_kind(self):
+        class C(object):
+            def __init__(self, n):
+                self.Name = n
+        self.assertEqual(L["_product_kind"](C("Box #12")), "Box")
+        self.assertEqual(L["_product_kind"](C("Euro Pallet_3")), "Euro Pallet")
 
 
 class MeshInputTests(unittest.TestCase):

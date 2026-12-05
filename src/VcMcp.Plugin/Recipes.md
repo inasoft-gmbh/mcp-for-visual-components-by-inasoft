@@ -373,10 +373,15 @@ Fixed rules; a run that skips one of them is not an acceptance.
 8. `vc_check_reach` with the palletizing station as a target checks every place position of its pattern and warns when
    the carried part passes too low over the parts of the same layer or starts below the full stack's top. A target
    behind the robot is outside J1's range: turn the robot as `j1.suggestion` says instead of moving it closer.
+   J1's zero direction and sense are measured on the model (`j1_convention`); `frame_source` names the frame the pattern
+   starts from, `pattern_frame` sets another one.
 9. Fences: `vc_layout_check` reports a fence inside the robot's reach (info: needs a safe zone in the robot controller)
    and conveyors that run through a fence without an opening.
 10. Labels outward: `vc_palletize orient=label_outward label_side=+x` turns the outer parts so the label faces out
-    (one TransportIn per position instead of VC's pattern); `rotations` sets the angle per position.
+    (one TransportIn per position instead of VC's pattern, `variant` in the result); `rotations` sets the angle per
+    position. After a run `vc_palletize verify=true` checks the result: parts per pallet = positions, every part within
+    1 mm / 1 deg of its position, no part stuck on the station (`accepted`). Check before the pallet reaches a sink that
+    deletes it. If the per-position variant does not pass, use the plain pattern.
 
 ## Pick and place with signal actions (tested)
 

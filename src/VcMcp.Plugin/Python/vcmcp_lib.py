@@ -6147,35 +6147,108 @@ def _reach_entry(c, ctrl, inv, root, joints, seed, tool, vr, x, y, z):
     return entry, best_q, best_cfg
 
 
-def _j1_analysis(c, joints, root, targets):
-    """Angles of the targets as seen from the robot (0 = its front, J1 = 0) against the range of J1, and the turn of the
-    robot that brings all of them inside with the smallest J1 swing between them. None for a robot without a limited J1."""
+def _j1_convention(a0, a1, v0, step):
+    """Zero direction and sense of J1 from the flange's angle about the robot's z axis (robot coordinates, degrees,
+    counterclockwise from +x seen from above) at J1 = v0 (a0) and at J1 = v0 + step (a1): {"zero_deg", "sense"}, sense
+    +1 = J1 turns counterclockwise seen from above, -1 = clockwise. None if the flange did not turn about z by about
+    step (J1 not a vertical axis, or the flange on the axis)."""
+    d = _wrap180(a1 - a0)
+    if not 0.5 * abs(step) <= abs(d) <= 1.5 * abs(step):
+        return None
+    sense = 1 if d * step > 0 else -1
+    return {"zero_deg": _r(_wrap180(a0 - sense * v0)), "sense": sense}
+
+
+def _j1_value(rel, zero, sense):
+    """J1 value that turns the robot towards the angle rel (robot coordinates, counterclockwise from +x)."""
+    return sense * _wrap180(rel - zero)
+
+
+def _j1_measure(c, ctrl):
+    """Measures J1's zero direction and sense on this robot model instead of assuming them (KUKA's A1 turns clockwise
+    seen from above, ABB's axis 1 counterclockwise): J1 is turned by 5 deg, the flange compared before and after, and
+    J1 set back. Returns the convention with source 'measured', else the assumption with source 'assumed'."""
+    assumed = {"zero_deg": 0.0, "sense": 1, "source": "assumed (could not be measured): J1 = 0 towards the robot's +x, "
+                                                      "positive counterclockwise seen from above"}
+    try:
+        joints = list(ctrl.Joints)
+        fl = getattr(ctrl, "FlangeNode", None)
+        if not joints or fl is None:
+            return assumed
+        inv = c.WorldPositionMatrix
+        inv.invert()
+        j = joints[0]
+        v0 = float(j.CurrentValue)
+        lo, hi = _static_limits(joints)
+        step = 5.0 if v0 + 5.0 <= hi[0] else -5.0
+
+        def angle():
+            m = inv * fl.WorldPositionMatrix
+            return math.degrees(math.atan2(m.P.Y, m.P.X)), math.hypot(m.P.X, m.P.Y)
+        a0, r0 = angle()
+        try:
+            j.CurrentValue = v0 + step
+            a1, _ = angle()
+            if abs(_wrap180(a1 - a0)) < 1e-3:
+                try:
+                    _app().render()
+                except Exception:
+                    pass
+                a1, _ = angle()
+        finally:
+            j.CurrentValue = v0
+        if r0 < 50:
+            return assumed
+        conv = _j1_convention(a0, a1, v0, step)
+        if conv is None:
+            return assumed
+        conv["source"] = "measured (J1 turned by %g deg, flange compared, J1 set back)" % step
+        return conv
+    except Exception:
+        return assumed
+
+
+def _j1_describe(conv):
+    return {"zero_deg": conv["zero_deg"], "positive": "counterclockwise" if conv["sense"] > 0 else "clockwise",
+            "seen_from": "above", "source": conv["source"]}
+
+
+def _j1_analysis(c, joints, root, targets, conv=None):
+    """Angles of the targets as seen from the robot (robot coordinates) and the J1 value each one needs (with the
+    measured zero direction and sense of J1) against the range of J1, and the turn of the robot that brings all of them
+    inside with the smallest J1 swing between them. None for a robot without a limited J1."""
     if not joints:
         return None
     lo_all, hi_all = _static_limits(joints)
     lo, hi = lo_all[0], hi_all[0]
     if hi - lo >= 355:
         return None
+    conv = conv or {"zero_deg": 0.0, "sense": 1, "source": "assumed"}
+    zero, sense = conv["zero_deg"], conv["sense"]
     rz = _wrap180(root.WPR.Z)
     world = [(n, _wrap180(rel + rz)) for n, rel in targets]
-    rows = [{"target": n, "angle_to_robot_deg": _r(rel), "inside_j1": lo - 1e-6 <= rel <= hi + 1e-6} for n, rel in targets]
-    res = {"j1_min_deg": _r(lo), "j1_max_deg": _r(hi), "robot_rz_deg": _r(rz), "targets": rows}
+    need = [(n, _j1_value(rel, zero, sense)) for n, rel in targets]
+    rows = [{"target": n, "angle_to_robot_deg": _r(rel), "j1_deg": _r(q), "inside_j1": lo - 1e-6 <= q <= hi + 1e-6}
+            for (n, rel), (_, q) in zip(targets, need)]
+    res = {"j1_min_deg": _r(lo), "j1_max_deg": _r(hi), "robot_rz_deg": _r(rz), "convention": _j1_describe(conv),
+           "targets": rows}
     if len(targets) >= 2:
-        res["j1_swing_deg"] = _r(sum(abs(targets[k + 1][1] - targets[k][1]) for k in range(len(targets) - 1)))
+        res["j1_swing_deg"] = _r(sum(abs(need[k + 1][1] - need[k][1]) for k in range(len(need) - 1)))
     if all(r["inside_j1"] for r in rows):
         return res
-    res["suggestion"] = _j1_turn(world, lo, hi, rz)
+    res["suggestion"] = _j1_turn(world, lo, hi, rz, zero=zero, sense=sense)
     return res
 
 
-def _j1_turn(world, lo, hi, rz_now, margin=5.0):
-    """Robot rz (world) for which all target angles lie inside J1's range: smallest J1 swing between the targets in
-    their order, then targets centred in the range, then the smallest turn. None if no rz fits."""
+def _j1_turn(world, lo, hi, rz_now, margin=5.0, zero=0.0, sense=1):
+    """Robot rz (world) for which the J1 values of all targets lie inside J1's range: smallest J1 swing between the
+    targets in their order, then targets centred in the range, then the smallest turn. None if no rz fits. zero and
+    sense: J1's zero direction (robot coordinates) and sense (+1 counterclockwise, -1 clockwise seen from above)."""
     best = None
     mid = (lo + hi) / 2.0
     for rz10 in range(-1800, 1800, 5):
         rz = rz10 / 10.0
-        rel = [_wrap180(a - rz) for _, a in world]
+        rel = [_j1_value(_wrap180(a - rz), zero, sense) for _, a in world]
         if not all(lo + margin <= v <= hi - margin for v in rel):
             continue
         swing = sum(abs(rel[k + 1] - rel[k]) for k in range(len(rel) - 1))
@@ -6186,16 +6259,17 @@ def _j1_turn(world, lo, hi, rz_now, margin=5.0):
         return None
     key, rz, rel = best
     out = {"rz_deg": _r(rz), "turn_deg": _r(_wrap180(rz - rz_now)),
-           "angles_after_deg": {n: _r(v) for (n, _), v in zip(world, rel)}}
+           "j1_after_deg": {n: _r(v) for (n, _), v in zip(world, rel)}}
     if len(rel) >= 2:
         out["j1_swing_deg"] = _r(key[0])
     return out
 
 
-def _pattern_positions(comp):
+def _pattern_positions(comp, frame=None):
     """Place positions of a TransportPatternIn statement of a station (palletizing): world points of every position,
     layer by layer, or None. Offset, PatternCount and PatternStep are read from the statement; the positions are
-    relative to its ProductPositionFrame, else to the station's product frame."""
+    relative to the frame given (name of a frame of the station), else its ProductPositionFrame, else the station's
+    product frame. frame_source says which one was used."""
     for b in comp.Behaviors:
         if "PROCESS_EXECUTOR" not in str(b.Type):
             continue
@@ -6206,14 +6280,22 @@ def _pattern_positions(comp):
                 cnt, step, off = _prop_value(st, "PatternCount"), _prop_value(st, "PatternStep"), _prop_value(st, "Offset")
                 if cnt is None or step is None:
                     continue
-                base = None
-                try:
-                    base = _named_frame_world(comp, _prop_value(st, "ProductPositionFrame"))
-                    fname = getattr(_prop_value(st, "ProductPositionFrame"), "Name", None) or str(_prop_value(st, "ProductPositionFrame"))
-                except Exception:
-                    base = None
+                base, source = None, None
+                if frame:
+                    base = _named_frame_world(comp, frame)
+                    if base is None:
+                        raise ValueError("pattern_frame: %s has no frame '%s'." % (comp.Name, frame))
+                    fname, source = frame, "pattern_frame (given)"
+                if base is None:
+                    try:
+                        base = _named_frame_world(comp, _prop_value(st, "ProductPositionFrame"))
+                        fname = getattr(_prop_value(st, "ProductPositionFrame"), "Name", None) or str(_prop_value(st, "ProductPositionFrame"))
+                        source = "ProductPositionFrame of the TransportPatternIn"
+                    except Exception:
+                        base = None
                 if base is None:
                     base, fname = _product_frame_world(comp)
+                    source = "station's product frame (fallback: the TransportPatternIn has no usable ProductPositionFrame)"
                 origin = base * off if off is not None else vc.vcMatrix.new(base)
                 n = [max(1, int(round(v))) for v in (cnt.X, cnt.Y, cnt.Z)]
                 st_ = [float(step.X), float(step.Y), float(step.Z)]
@@ -6224,7 +6306,8 @@ def _pattern_positions(comp):
                             m = vc.vcMatrix.new(origin)
                             m.translateRel(i * st_[0], j * st_[1], k * st_[2])
                             pos.append(((i, j, k), (m.P.X, m.P.Y, m.P.Z)))
-                return {"process": proc.Name, "count": n, "step": st_, "frame": fname, "positions": pos}
+                return {"process": proc.Name, "count": n, "step": st_, "frame": fname, "frame_source": source,
+                        "positions": pos}
     return None
 
 
@@ -6243,7 +6326,8 @@ def _check_pattern(c, ctrl, inv, root, joints, seed, tool, vr, pat, part_h, appr
                         "approach": ap.get("status") or ap.get("reachable")})
     zs = [p[1][2] for p in pat["positions"]]
     top = max(zs) + h
-    res = {"process": pat["process"], "frame": pat["frame"], "count": pat["count"], "step_mm": [_r(v) for v in pat["step"]],
+    res = {"process": pat["process"], "frame": pat["frame"], "frame_source": pat.get("frame_source"),
+           "count": pat["count"], "step_mm": [_r(v) for v in pat["step"]],
            "positions": len(pat["positions"]), "reachable": ok, "unreachable_count": len(bad), "unreachable": bad[:20],
            "first_layer_z_mm": _r(min(zs)), "stack_top_z_mm": _r(top),
            "transit_clearance_mm": _r(approach - h)}
@@ -6360,6 +6444,8 @@ def check_reach(a):
     inv.invert()
     joints = list(ctrl.Joints)
     seed = [j.CurrentValue for j in joints]
+    # J1's zero direction and sense differ between makers: measured on this model (J1 turned 5 deg and set back)
+    conv = _j1_measure(c, ctrl)
     out, points = [], []
     patterns = []
     for n in names:
@@ -6378,7 +6464,7 @@ def check_reach(a):
         res["angle_to_robot_deg"] = _r(_wrap180(math.degrees(math.atan2(p.Y - root.P.Y, p.X - root.P.X)) - root.WPR.Z))
         # a palletizing station: every place position of its pattern, not only the station's frame
         if a.get("pattern_positions", True) is not False:
-            pat = _pattern_positions(comp)
+            pat = _pattern_positions(comp, a.get("pattern_frame") if len(names) == 1 or a.get("pattern_frame_target") in (None, comp.Name) else None)
             if pat is not None:
                 res["pattern"] = _check_pattern(c, ctrl, inv, root, joints, seed, tool, vr, pat, part_h, approach)
                 patterns.append((comp.Name, res["pattern"]))
@@ -6406,7 +6492,8 @@ def check_reach(a):
                                        "line runs through the robot or out of its limits. Set ApproachMotion=PTP (vc_pm_resources "
                                        "action=robot_stand approach_motion=PTP, or the transport link) so that it turns about J1.")
     # J1: a target behind the robot is out of J1's range however close it is (seen: rz=90 with the station at 180 deg)
-    j1 = _j1_analysis(c, joints, root, [(r["target"], r["angle_to_robot_deg"]) for r in out])
+    result["j1_convention"] = _j1_describe(conv)
+    j1 = _j1_analysis(c, joints, root, [(r["target"], r["angle_to_robot_deg"]) for r in out], conv)
     if j1 is not None:
         result["j1"] = j1
     pattern_warn = [w for _, pt in patterns for w in pt.get("warnings", [])]
@@ -6431,7 +6518,7 @@ def check_reach(a):
             result["hint"] = ("%s lie(s) outside the range of J1 (%g .. %g deg) as seen from the robot (%s): moving closer does "
                               "not help. %s" % (
                                   ", ".join(t["target"] for t in out_j1), j1["j1_min_deg"], j1["j1_max_deg"],
-                                  ", ".join("%s at %g deg" % (t["target"], t["angle_to_robot_deg"]) for t in out_j1),
+                                  ", ".join("%s at %g deg needs J1=%g" % (t["target"], t["angle_to_robot_deg"], t["j1_deg"]) for t in out_j1),
                                   ("Turn the robot by %g deg (world rz %g instead of %g; on a stand turn the stand)%s." % (
                                       s_["turn_deg"], s_["rz_deg"], j1["robot_rz_deg"],
                                       ", J1 then swings %g deg between the stations" % s_["j1_swing_deg"] if s_.get("j1_swing_deg") is not None else "")
@@ -7815,6 +7902,8 @@ def palletize(a):
     them onto the pallet, TransportOut passes the loaded pallet on. The parts come by transport links (robot)."""
     import vcExecutor as vx
     c = _comp(_need(a, "component"))
+    if a.get("verify"):
+        return _palletize_verify(a, c)
     ex = next((b for b in c.Behaviors if "PROCESS_EXECUTOR" in str(b.Type)), None)
     if ex is None or not list(ex.Processes):
         raise ValueError("'%s' has no process. Use an 'Inline Process' (Flow Components) on the pallet conveyor." % c.Name)
@@ -7877,6 +7966,7 @@ def palletize(a):
         # (turned per position), each followed by AttachProduct
         failed = _pallet_positions(p, c, tin, idx, count, step, base_z, rotations, pallet, parts, prop, vx)
     res = {"component": c.Name, "process": p.Name, "pattern": count, "step_mm": step, "parts_per_pallet": count[0] * count[1] * count[2],
+           "variant": "pattern" if rotations is None else "transport_in_per_position",
            "footprint_mm": [_r(count[0] * step[0] - gap), _r(count[1] * step[1] - gap)], "removed": removed,
            "statements": [_pstatement(s) for s in p.Statements],
            "note": "Flow steps: the pallet's flow group runs through this process; the parts' flow group ends here. Link the "
@@ -7958,6 +8048,127 @@ def _outward_angle(i, j, count):
     if fx >= fy and hx > 0:
         return 0.0 if px > 0 else 180.0
     return 90.0 if py > 0 else -90.0
+
+
+def _dyn_children(node):
+    """Products (dynamic components) attached anywhere below node, not looking into the products themselves."""
+    out = []
+    for ch in node.Children:
+        if isinstance(ch, vc.vcComponent):
+            if getattr(ch, "IsDynamic", False):
+                out.append(ch)
+            continue
+        out.extend(_dyn_children(ch))
+    return out
+
+
+def _all_products(node, out):
+    for ch in node.Children:
+        if isinstance(ch, vc.vcComponent) and getattr(ch, "IsDynamic", False):
+            out.append(ch)
+        _all_products(ch, out)
+    return out
+
+
+def _product_kind(c):
+    import re
+    return re.sub(r"[\s#_]*\d+$", "", c.Name).strip()
+
+
+def _match_positions(rels, expected, tol_mm, tol_deg):
+    """Matches placed parts (name, x, y, z, rx, ry, rz relative to the pallet) with the expected positions (same form):
+    nearest position per part. Returns (rows, worst offset, worst angle, outside, duplicates)."""
+    rows, used, outside, dup = [], {}, [], []
+    worst_d = worst_a = 0.0
+    for name, x, y, z, rx, ry, rz in rels:
+        best = None
+        for en, ex, ey, ez, erx, ery, erz in expected:
+            d = math.sqrt((x - ex) ** 2 + (y - ey) ** 2 + (z - ez) ** 2)
+            if best is None or d < best[0]:
+                ang = max(abs(_wrap180(rx - erx)), abs(_wrap180(ry - ery)), abs(_wrap180(rz - erz)))
+                best = (d, ang, en)
+        d, ang, en = best
+        worst_d, worst_a = max(worst_d, d), max(worst_a, ang)
+        row = {"part": name, "position": en, "offset_mm": _r(d), "angle_deg": _r(ang)}
+        rows.append(row)
+        if d > tol_mm or ang > tol_deg:
+            outside.append(row)
+        if en in used:
+            dup.append(en)
+        used[en] = name
+    return rows, worst_d, worst_a, outside, dup
+
+
+def _palletize_verify(a, c):
+    """After a run: are the parts on the pallets where the palletizing process should have put them? Counts the parts
+    per pallet, compares every part's pose relative to its pallet with the expected position (tolerance_mm, default 1;
+    tolerance_deg, default 1) and lists parts left on the station without a pallet."""
+    tol_mm = float(a.get("tolerance_mm") if a.get("tolerance_mm") is not None else 1.0)
+    tol_deg = float(a.get("tolerance_deg") if a.get("tolerance_deg") is not None else 1.0)
+    base_w, _ = _product_frame_world(c)
+    inv_base = vc.vcMatrix.new(base_w)
+    inv_base.invert()
+    frames = sorted(_pallet_frames(c), key=lambda f: int(f.Name.split("_")[-1]) if f.Name.split("_")[-1].isdigit() else 0)
+    expected = []
+    if frames:
+        variant = "transport_in_per_position"
+        cw = c.WorldPositionMatrix
+        for f in frames:
+            m = inv_base * (cw * f.PositionMatrix)
+            expected.append((f.Name, m.P.X, m.P.Y, m.P.Z, m.WPR.X, m.WPR.Y, m.WPR.Z))
+    else:
+        pat = _pattern_positions(c)
+        if pat is None:
+            raise ValueError("%s has neither a TransportPatternIn nor PalPos_<n> frames: run vc_palletize first." % c.Name)
+        variant = "pattern"
+        for idx, (x, y, z) in pat["positions"]:
+            m = vc.vcMatrix.new(base_w)
+            m.translateAbs(x - base_w.P.X, y - base_w.P.Y, z - base_w.P.Z)
+            m = inv_base * m
+            expected.append(("%d,%d,%d" % tuple(idx), m.P.X, m.P.Y, m.P.Z, m.WPR.X, m.WPR.Y, m.WPR.Z))
+    products = _all_products(_world(), [])
+    pallets = [p for p in products if _dyn_children(p)]
+    kinds = set()
+    rows = []
+    for pal in pallets:
+        inv_p = pal.WorldPositionMatrix
+        inv_p.invert()
+        rels = []
+        for part in _dyn_children(pal):
+            kinds.add(_product_kind(part))
+            m = inv_p * part.WorldPositionMatrix
+            rels.append((part.Name, m.P.X, m.P.Y, m.P.Z, m.WPR.X, m.WPR.Y, m.WPR.Z))
+        parts, wd, wa, outside, dup = _match_positions(rels, expected, tol_mm, tol_deg)
+        row = {"pallet": pal.Name, "parts": len(parts), "full": len(parts) == len(expected), "max_offset_mm": _r(wd),
+               "max_angle_deg": _r(wa)}
+        if outside:
+            row["outside_tolerance"] = outside[:20]
+        if dup:
+            row["same_position_twice"] = sorted(set(dup))
+        rows.append(row)
+    loose = [x.Name for x in _dyn_children(c) if not _dyn_children(x) and (not kinds or _product_kind(x) in kinds)]
+    full = [r for r in rows if r["full"]]
+    accepted = bool(full) and not loose and all(not r.get("outside_tolerance") and not r.get("same_position_twice") for r in rows)
+    res = {"component": c.Name, "variant": variant, "positions": len(expected), "tolerance_mm": tol_mm,
+           "tolerance_deg": tol_deg, "pallets": rows, "full_pallets": len(full), "accepted": accepted}
+    if loose:
+        res["loose_parts_on_station"] = loose[:20]
+    problems = []
+    if not full:
+        problems.append("no full pallet in the layout (%d positions): run longer, or the pallet left to a sink that deletes "
+                        "it (check before it leaves, e.g. without the link to the sink)" % len(expected))
+    if any(r.get("outside_tolerance") for r in rows):
+        problems.append("parts outside the tolerance: see pallets[].outside_tolerance")
+    if any(r.get("same_position_twice") for r in rows):
+        problems.append("two parts on the same position")
+    if loose:
+        problems.append("parts on the station that are not on a pallet (stuck in the process)")
+    if problems:
+        res["problems"] = problems
+        if variant == "transport_in_per_position":
+            res["hint"] = ("The variant with one TransportIn per position did not place the parts as expected. Report it; "
+                           "until then use vc_palletize without orient/rotations (VC's pattern, all parts the same way round).")
+    return res
 
 
 def _pallet_frames(c):
@@ -8158,24 +8369,35 @@ def layout_check(a):
             pass
 
 
-def _reach_estimate(c):
-    """(reach in mm, how it was found) of a robot: its Reach property, else the farthest point straight in front of it
-    that the inverse kinematics reaches with the tool pointing down (three heights). (None, None) if unknown."""
-    p = _find_prop(c, "Reach")
-    try:
-        if p is not None and float(p.Value) > 0:
-            return float(p.Value), "Reach property"
-    except Exception:
-        pass
+_REACH_CACHE = {}
+_REACH_HEIGHTS = (-300.0, 0.0, 300.0, 600.0, 900.0, 1200.0, 1500.0, 1800.0, 2100.0)
+
+
+def _reach_estimate(c, use_property=True):
+    """(reach in mm, how it was found, reach_source) of a robot: its Reach property ('property'), else ('ik_estimate')
+    the farthest point in J1's zero direction that the inverse kinematics reaches with the flange pointing straight
+    down (the only orientation a 4-axis palletizer has), the coupled joint limits respected, sampled radially at nine
+    heights from 300 below to 2100 above the base; cached per model. (None, None, None) if unknown."""
+    if use_property:
+        p = _find_prop(c, "Reach")
+        try:
+            if p is not None and float(p.Value) > 0:
+                return float(p.Value), "Reach property", "property"
+        except Exception:
+            pass
     try:
         import vcRobotics as vr
         _, ctrl, _ = _robot(c.Name)
         joints = list(ctrl.Joints)
+        key = (getattr(c, "VCID", None) or c.Name, tuple((str(j.Name), str(j.MinValue), str(j.MaxValue)) for j in joints))
+        if key in _REACH_CACHE:
+            return _REACH_CACHE[key]
         seed = [j.CurrentValue for j in joints]
         root = c.WorldPositionMatrix
         inv = c.WorldPositionMatrix
         inv.invert()
-        ang = math.radians(root.WPR.Z)
+        conv = _j1_measure(c, ctrl)
+        ang = math.radians(root.WPR.Z + conv["zero_deg"])
 
         def ok(r, dz):
             m = _down_matrix(root.P.X + r * math.cos(ang), root.P.Y + r * math.sin(ang), root.P.Z + dz)
@@ -8183,22 +8405,38 @@ def _reach_estimate(c):
             mt.TargetMode = vr.vcMotionTargetMode.ROBOTROOT
             mt.JointValues = seed
             mt.Target = inv * m
-            return any(int(w) == 0 for w in mt.getConfigWarnings())
-        best = 0.0
-        for dz in (300.0, 800.0, 1300.0):
+            for cfg, w in enumerate(mt.getConfigWarnings()):
+                if int(w) != 0:
+                    continue
+                q = _ik(ctrl, inv, m, seed, cfg, "", vr)
+                if q is not None and not _limit_violations(joints, q):
+                    return True
+            return False
+        best, best_dz = 0.0, None
+        for dz in _REACH_HEIGHTS:
             lo, hi = 100.0, 6000.0
             if not ok(lo, dz):
-                continue
+                # close to the base it may be blocked by the robot itself: start the search farther out
+                lo = next((r for r in (400.0, 800.0, 1200.0) if ok(r, dz)), None)
+                if lo is None:
+                    continue
             for _ in range(14):
                 mid = (lo + hi) / 2.0
                 if ok(mid, dz):
                     lo = mid
                 else:
                     hi = mid
-            best = max(best, lo)
-        return (best, "estimated with the inverse kinematics, tool pointing down") if best > 0 else (None, None)
+            if lo > best:
+                best, best_dz = lo, dz
+        if best <= 0:
+            out = (None, None, None)
+        else:
+            out = (best, "ik_estimate: inverse kinematics with the flange pointing down, farthest at %g mm above the base, "
+                         "J1 %s" % (best_dz, conv["source"].split(" (")[0]), "ik_estimate")
+        _REACH_CACHE[key] = out
+        return out
     except Exception:
-        return None, None
+        return None, None, None
 
 
 def _is_fence(c):
@@ -8396,7 +8634,7 @@ def _layout_check(a, w):
         for n, d in info.items():
             if not d["robot"] or d["tree"] is None or is_tool(n):
                 continue
-            reach, how = _reach_estimate(d["c"])
+            reach, how, source = _reach_estimate(d["c"])
             if not reach:
                 continue
             p = d["c"].WorldPositionMatrix.P
@@ -8414,6 +8652,9 @@ def _layout_check(a, w):
                     "stand farther away." % (fn, _r(dist), n, _r(reach), how),
                     "configure a safe zone that keeps the robot %g mm inside, or move the fence to at least %g mm "
                     "(reach plus the safety distance)" % (_r(reach - dist), _r(reach)))
+                if issues and issues[-1]["rule"] == "fence_reach":
+                    issues[-1]["reach_mm"] = _r(reach)
+                    issues[-1]["reach_source"] = source
         for n, d in info.items():
             if d["tree"] is None or d["fence"] or not _is_conveyor(d["c"]):
                 continue

@@ -18,7 +18,7 @@ Running the setup again updates the plugin in the installations chosen before (t
 Silent installation, e.g. for software distribution:
 
 ```
-MCP_for_Visual_Components_by_Inasoft_Setup_1.7.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /VCDIR="C:\Program Files\Visual Components\Visual Components Professional 5.1"
+MCP_for_Visual_Components_by_Inasoft_Setup_1.8.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /VCDIR="C:\Program Files\Visual Components\Visual Components Professional 5.1"
 ```
 
 Several folders are separated by `;`. Without `/VCDIR` all detected installations of version 5 or newer are used. If Visual Components

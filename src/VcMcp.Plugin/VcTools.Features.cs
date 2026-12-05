@@ -319,10 +319,11 @@ namespace VcMcp
                 "(ConveyorHeight 300-400 on feeder, conveyor and station, ShowRollers=true, ShowBelts=false), so the full stack ends near " +
                 "the infeed height; the result reports pallet surface and stack top. All parts lie the same way round; " +
                 "orient=label_outward (label on label_side) or rotations per position turn single parts: then one TransportIn " +
-                "per position into its own frame PalPos_<n> instead of the pattern.",
+                "per position into its own frame PalPos_<n> instead of the pattern; the result names the variant. verify=true " +
+                "after a run checks the placed parts (count, pose within tolerance, nothing stuck).",
                 Schema(
                     Prop("component", "string", "Component with the process (e.g. Inline Process)", true),
-                    Prop("part_size_mm", "array", "[x, y, z] of one part (vc_get_component size_mm)", true),
+                    Prop("part_size_mm", "array", "[x, y, z] of one part (vc_get_component size_mm); required unless verify"),
                     Prop("pattern", "array", "[x, y, layers] (default [3, 2, 1])"),
                     Prop("gap_mm", "number", "Gap between parts (default 10)"),
                     Prop("pallet_height_mm", "number", "Height of the pallet top above the product frame (default 144, Euro pallet)"),
@@ -333,7 +334,11 @@ namespace VcMcp
                     Prop("pallet_source", "string", "TransportIn Source of the pallet (default: 'From Container' when the station is plugged into a conveyor)"),
                     Prop("orient", "string", "same (default: VC's pattern) | label_outward: every part on the outside turns its label side out of the stack", false, "same", "label_outward"),
                     Prop("label_side", "string", "orient=label_outward: side of the part with the label: +x (default), +y, -x, -y"),
-                    Prop("rotations", "array", "Rotation in degrees per position of a layer (x first, then y; repeated for every layer) or per position of all layers"))));
+                    Prop("rotations", "array", "Rotation in degrees per position of a layer (x first, then y; repeated for every layer) or per position of all layers"),
+                    Prop("verify", "boolean", "After a run, change nothing: count the parts per pallet, compare each part's pose on its pallet " +
+                                              "with the expected position and list parts stuck on the station (accepted, variant, problems)"),
+                    Prop("tolerance_mm", "number", "verify: position tolerance (default 1)"),
+                    Prop("tolerance_deg", "number", "verify: angle tolerance (default 1)"))));
 
             McpTool layoutCheck = LibTool("vc_layout_check", "layout_check", true,
                 "Self-check of what you built: by default it checks the components added, moved, connected or changed through " +
@@ -391,7 +396,8 @@ namespace VcMcp
                 "A station with a TransportPatternIn (vc_palletize) is checked at EVERY place position of its pattern (grasp and " +
                 "approach), with the full stack's height and the clearance of the carried part above the parts of the same layer. " +
                 "Targets outside J1's range (e.g. behind the robot) are named with the turn of the robot that brings all targets " +
-                "inside with the smallest J1 swing (j1.suggestion), instead of 'move closer'. " +
+                "inside with the smallest J1 swing (j1.suggestion), instead of 'move closer'. J1's zero direction and sense are " +
+                "measured on the model (J1 turned 5 deg and set back, j1_convention), not assumed. " +
                 "Use it after arranging a cell instead of waiting for 'out of reach' in a run.",
                 Schema(
                     Prop("component", "string", "Name of the robot", true),
@@ -402,6 +408,9 @@ namespace VcMcp
                     Prop("check_transfer", "boolean", "Check the transfers between the targets (default true)"),
                     Prop("transfer_samples", "integer", "Samples per transfer (default 40)"),
                     Prop("pattern_positions", "boolean", "Check every position of a station's TransportPatternIn (default true)"),
+                    Prop("pattern_frame", "string", "Frame of the station the pattern starts from (default: the TransportPatternIn's " +
+                                                    "ProductPositionFrame, else the station's product frame; the result names it in frame_source)"),
+                    Prop("pattern_frame_target", "string", "With several pattern stations among the targets: the one pattern_frame belongs to"),
                     Prop("tool", "string", "Tool frame name (default: the robot's last tool frame)"))));
 
             tools.Add(LibTool("vc_robot_placement", "robot_placement", false,

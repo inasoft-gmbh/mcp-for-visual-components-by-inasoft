@@ -892,6 +892,25 @@ Test-Step "Palletizing: pattern positions, already connected, throughput, warm-u
     Assert ($s.state -ne "running" -and $s.waited_s -gt 0) "status after wait_s: $($s.state), waited $($s.waited_s)"
     "12 pattern positions, already connected, $([math]::Round($stack.cycle_time_s.mean, 1)) s per pallet, status waited $($s.waited_s) s"
 }
+Test-Step "Palletizing: J1 measured, reach estimate plausible, label_outward accepted (count, 1 mm / 1 deg, nothing stuck)" {
+    $c = Call "vc_check_reach" @{ component = "Robot"; targets = @("Pick", "Stack") }
+    Assert ($c.j1_convention.source -match "^measured") "J1 convention: $($c.j1_convention | ConvertTo-Json -Compress)"
+    $st = $c.targets | Where-Object target -eq "Stack"
+    Assert ($st.pattern.frame_source) "frame_source missing: $($st.pattern | ConvertTo-Json -Depth 3 -Compress)"
+    # the IK estimate (flange down, nine heights) against the Reach property the generic robot is built with
+    $est = Py "import builtins`nL = builtins._vcmcp_lib`nr = L['_reach_estimate'](L['_comp']('Robot'), False)`nprint('REACH=%s|%s' % (r[0], r[2]))"
+    Assert ("$est" -match "REACH=([\d.]+)\|ik_estimate") "reach estimate: $est"
+    $reach = [double]$Matches[1]
+    Assert ($reach -ge 0.75 * 2200 -and $reach -le 1.15 * 2200) "IK estimate $reach mm vs Reach 2200 mm"
+    # labels outward: one TransportIn per position; the loaded pallet stays on the station (no link to the sink)
+    Call "vc_transport_link" @{ action = "delete"; from = "Stack"; to = "Sink"; flow_group = "Pallet" } | Out-Null
+    $p = Call "vc_palletize" @{ component = "Stack"; part_size_mm = @(300, 400, 300); pattern = @(2, 2, 2); gap_mm = 0; pallet_size_mm = @(1200, 800); orient = "label_outward" }
+    Assert ($p.variant -eq "transport_in_per_position" -and -not $p.failed_properties) "palletize: $($p | ConvertTo-Json -Depth 4 -Compress)"
+    Call "vc_simulation_run" @{ duration_s = 240; reset = $true } | Out-Null
+    $v = Call "vc_palletize" @{ component = "Stack"; verify = $true }
+    Assert ($v.accepted -and $v.positions -eq 8) "verify: $($v | ConvertTo-Json -Depth 5 -Compress)"
+    "J1 $($c.j1_convention.positive) (zero $($c.j1_convention.zero_deg)), IK reach $([math]::Round($reach)) mm, $($v.full_pallets) full pallet(s), max $(@($v.pallets | ForEach-Object { $_.max_offset_mm }) -join '/') mm"
+}
 Test-Step "Palletize label_outward: one TransportIn per position into turned frames" {
     Call "vc_new_layout" @{ discard_changes = $true } | Out-Null
     Call "vc_add_component" @{ path = "$vcm\Flow Components\Inline Process.vcmx"; name = "Pal" } | Out-Null
