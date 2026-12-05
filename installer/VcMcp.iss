@@ -108,6 +108,9 @@ Source: "..\LICENSE-ADDITIONAL-TERMS.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\COMMERCIAL-LICENSE.md";       DestDir: "{app}"; Flags: ignoreversion
 Source: "assets\VcMcp.ico";  DestDir: "{app}"; Flags: ignoreversion
 ; plugin payload: copied by the [Code] section into every selected Visual Components installation
+; header and finish page logos, one bitmap per display scaling ([Code] LayoutHeaderLogo, LayoutFinishLogo)
+Source: "assets\HeaderLogo*.bmp";    Flags: dontcopy
+Source: "assets\FinishLogo*.bmp";    Flags: dontcopy
 Source: "{#BinDir}\UX.VcMcp.dll";    DestDir: "{tmp}\payload"; Flags: dontcopy
 Source: "{#BinDir}\UX.VcMcp.pdb";    DestDir: "{tmp}\payload"; Flags: dontcopy
 Source: "{#BinDir}\VcMcpBridge.exe"; DestDir: "{tmp}\payload"; Flags: dontcopy
@@ -432,29 +435,73 @@ end;
 
 { ---------------------------------------------------------------- wizard events }
 
-{ header image: the compact Inasoft logo over the full height of the page header, right of the page title
-  (Inno's default box is 55 x 55; assets\WizardSmall*.bmp are 150 x 58 at 100 % up to 300 x 116 at 200 %) }
+{ header image: Inno's header (58 px at 100 %) leaves the square Inasoft logo too small. The header and the window grow
+  by HeaderGrow, the pages keep their size, and the logo (assets\HeaderLogo*.bmp, 84 x 84 at 100 % up to 168 x 168 at
+  200 %, one bitmap per display scaling, never stretched) fills the header right of the page title. }
+const
+  HeaderGrow = 32;
+var
+  HeaderLogo: TBitmapImage;
+
+{ a logo bitmap (assets\<Name><pct>.bmp) of the nearest display scaling as an image on Parent, never stretched }
+function CreateLogoImage(Parent: TWinControl; Name: String): TBitmapImage;
+var
+  Pct, Best: Integer;
+  F: String;
+begin
+  Pct := ScaleY(100);
+  Best := 100;
+  if Pct >= 113 then Best := 125;
+  if Pct >= 138 then Best := 150;
+  if Pct >= 163 then Best := 175;
+  if Pct >= 188 then Best := 200;
+  F := Name + IntToStr(Best) + '.bmp';
+  ExtractTemporaryFile(F);
+  Result := TBitmapImage.Create(WizardForm);
+  Result.Parent := Parent;
+  Result.Bitmap.LoadFromFile(ExpandConstant('{tmp}\') + F);
+  Result.Stretch := False;
+  Result.Center := False;
+  Result.Width := Result.Bitmap.Width;
+  Result.Height := Result.Bitmap.Height;
+end;
+
 procedure LayoutHeaderLogo();
 var
-  Img: TBitmapImage;
-  W: Integer;
+  D, S, W: Integer;
 begin
-  Img := WizardForm.WizardSmallBitmapImage;
-  { one bitmap per display scaling (WizardSmall100 ... 200.bmp): Setup picks the matching one, no stretching }
-  Img.Stretch := False;
-  Img.Center := True;
-  Img.Top := 0;
-  Img.Height := WizardForm.MainPanel.ClientHeight;
-  Img.Width := Img.Height * 150 div 58;
-  Img.Left := WizardForm.MainPanel.ClientWidth - Img.Width;
-  W := Img.Left - WizardForm.PageNameLabel.Left - ScaleX(8);
+  D := ScaleY(HeaderGrow);
+  WizardForm.ClientHeight := WizardForm.ClientHeight + D;
+  WizardForm.MainPanel.Height := WizardForm.MainPanel.Height + D;
+  WizardForm.Bevel1.Top := WizardForm.Bevel1.Top + D;
+  WizardForm.InnerNotebook.Top := WizardForm.InnerNotebook.Top + D;
+  WizardForm.WizardSmallBitmapImage.Visible := False;
+  HeaderLogo := CreateLogoImage(WizardForm.MainPanel, 'HeaderLogo');
+  S := HeaderLogo.Height;
+  HeaderLogo.Top := (WizardForm.MainPanel.ClientHeight - S) div 2;
+  HeaderLogo.Left := WizardForm.MainPanel.ClientWidth - S - ScaleX(10);
+  W := HeaderLogo.Left - WizardForm.PageNameLabel.Left - ScaleX(8);
   WizardForm.PageNameLabel.Width := W;
   WizardForm.PageDescriptionLabel.Width := W;
+end;
+
+{ finish page: the white background is assets\WizardLarge*.bmp, the logo a separate image whose top (the stripes) sits
+  on the first line of the page title; the background is not stretched although the window grew }
+procedure LayoutFinishLogo();
+var
+  Img: TBitmapImage;
+begin
+  WizardForm.WizardBitmapImage2.Stretch := False;
+  Img := CreateLogoImage(WizardForm.FinishedPage, 'FinishLogo');
+  Img.Left := WizardForm.WizardBitmapImage2.Left + (WizardForm.WizardBitmapImage2.Width - Img.Width) div 2;
+  { the cap height of the bold title starts a few pixels below the label's top }
+  Img.Top := WizardForm.FinishedHeadingLabel.Top + ScaleY(4);
 end;
 
 procedure InitializeWizard();
 begin
   LayoutHeaderLogo();
+  LayoutFinishLogo();
   InstalledTargets := TStringList.Create;
   CreateTargetsPage();
   DownloadPage := CreateDownloadPage(SetupMessage(msgWizardPreparing), SetupMessage(msgPreparingDesc), @OnDownloadProgress);
@@ -465,7 +512,11 @@ begin
   if (CurPageID = TargetsPage.ID) and (TargetList.Items.Count = 0) then
     MsgBox(CustomMessage('NothingFound'), mbInformation, MB_OK);
   if CurPageID = wpFinished then
+  begin
     WizardForm.FinishedLabel.Caption := FmtMessage(CustomMessage('FinishInfo'), [JoinLines(InstalledTargets)]);
+    { the label keeps the height of the standard text otherwise: the last lines were cut off }
+    WizardForm.FinishedLabel.AdjustHeight();
+  end;
 end;
 
 function CheckedCount(): Integer;

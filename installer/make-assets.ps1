@@ -6,8 +6,10 @@
 # Renders the MCP logo (src\VcMcp.Plugin\Icons\Mcp\mcpOpen.svg, a single SVG path) into the installer assets:
 #   assets\VcMcp.ico            setup and uninstall icon (16 ... 256 px)
 # and the Inasoft logo (assets\logo_master.png, full resolution, transparent) into the wizard images:
-#   assets\WizardSmall<pct>.bmp page header image   (150 x 58 at 100 % ... 300 x 116 at 200 %, logo as designed, right-aligned)
-#   assets\WizardLarge<pct>.bmp finish page image   (164 x 314 at 100 % ... 328 x 628 at 200 %, logo as designed)
+#   assets\WizardSmall<pct>.bmp Inno's page header image (150 x 58 at 100 %; hidden by [Code], replaced by HeaderLogo)
+#   assets\HeaderLogo<pct>.bmp  enlarged page header logo (84 x 84 at 100 % ... 168 x 168 at 200 %, logo as designed)
+#   assets\WizardLarge<pct>.bmp finish page background (164 x 314 at 100 % ... 328 x 628 at 200 %, white)
+#   assets\FinishLogo<pct>.bmp  finish page logo (124 px wide at 100 %; [Code] aligns its top with the page title)
 # One image per display scaling (100, 125, 150, 175, 200 %), so that Setup never stretches them.
 # Uses WPF and GDI+ only, no extra tools.
 param([string]$OutDir = (Join-Path $PSScriptRoot "assets"))
@@ -92,6 +94,11 @@ public static class WizardLogo {
         return outB;
     }
 
+    public static void Blank(int width, int height, string path) {
+        using (var b = new Bitmap(width, height, PixelFormat.Format24bppRgb))
+        using (var g = Graphics.FromImage(b)) { g.Clear(Color.White); b.Save(path, ImageFormat.Bmp); }
+    }
+
     // white image of the given size with the logo scaled into it (high-quality bicubic), alignX 0 = left, 0.5 = center, 1 = right
     public static void Render(Bitmap logo, int width, int height, double margin, double alignX, double top, string path) {
         double scale = Math.Min((width - 2 * margin) / logo.Width, (height - 2 * margin) / logo.Height);
@@ -119,8 +126,11 @@ foreach ($pct in 100, 125, 150, 175, 200) {
     $r = { param($v) [int][Math]::Round($v * $f) }
     # page header: right-aligned over the full header height ([Code] LayoutHeaderLogo widens the box)
     [WizardLogo]::Render($logo, (& $r 150), (& $r 58), 6 * $f, 1.0, -1, (Join-Path $OutDir "WizardSmall$pct.bmp"))
-    # finish page: centered in the upper part
-    [WizardLogo]::Render($logo, (& $r 164), (& $r 314), 20 * $f, 0.5, 60 * $f, (Join-Path $OutDir "WizardLarge$pct.bmp"))
+    # enlarged page header ([Code] LayoutHeaderLogo): square logo, 84 px at 100 %
+    [WizardLogo]::Render($logo, (& $r 84), (& $r 84), 2 * $f, 0.5, -1, (Join-Path $OutDir "HeaderLogo$pct.bmp"))
+    # finish page: white background; the logo is a separate image ([Code] LayoutFinishLogo)
+    [WizardLogo]::Blank((& $r 164), (& $r 314), (Join-Path $OutDir "WizardLarge$pct.bmp"))
+    [WizardLogo]::Render($logo, (& $r 124), (& $r 125), 0, 0.5, 0, (Join-Path $OutDir "FinishLogo$pct.bmp"))
 }
 $logo.Dispose()
 "Assets written to $OutDir"
