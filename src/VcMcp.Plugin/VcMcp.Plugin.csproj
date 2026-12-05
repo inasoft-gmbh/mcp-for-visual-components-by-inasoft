@@ -80,6 +80,7 @@
     <Compile Include="McpSettings.cs" />
     <Compile Include="HttpServer.cs" />
     <Compile Include="McpHandler.cs" />
+    <Compile Include="SimTicker.cs" />
     <Compile Include="VcDispatcher.cs" />
     <Compile Include="PythonRunner.cs" />
     <Compile Include="VcTools.cs" />

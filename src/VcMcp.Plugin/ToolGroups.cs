@@ -26,7 +26,7 @@ namespace VcMcp
             ["vc_collision_detector"] = "robots", ["vc_motion_program"] = "robots", ["vc_motion_program_transfer"] = "robots",
             ["vc_robot_placement"] = "robots", ["vc_check_reach"] = "robots",
             ["vc_create_product_type"] = "process", ["vc_transport_link"] = "process", ["vc_navigation"] = "process",
-            ["vc_assembly"] = "process", ["vc_flow_diagnose"] = "process", ["vc_process_cleanup"] = "process", ["vc_product_filter"] = "process", ["vc_pm_resources"] = "process", ["vc_palletize"] = "process", ["vc_human_pose"] = "process",
+            ["vc_assembly"] = "process", ["vc_flow_diagnose"] = "process", ["vc_process_cleanup"] = "process", ["vc_product_filter"] = "process", ["vc_pm_resources"] = "process", ["vc_palletize"] = "process", ["vc_human_pose"] = "process", ["vc_human"] = "process",
             ["vc_sublayout"] = "modeling", ["vc_save_component"] = "modeling", ["vc_import_cad"] = "modeling",
             ["vc_materials"] = "modeling", ["vc_component_script"] = "modeling", ["vc_geometry"] = "modeling",
             ["vc_physics"] = "modeling", ["vc_feature"] = "modeling", ["vc_colliders"] = "modeling", ["vc_property"] = "modeling", ["vc_props"] = "core", ["vc_relpose"] = "core",

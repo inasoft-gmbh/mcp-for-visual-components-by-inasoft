@@ -353,6 +353,8 @@ Fixed rules; a run that skips one of them is not an acceptance.
    (VC has it off by default) and returns exceeded joint limits as `errors`; `acceptance_passed` is true only without
    collisions and joint limit errors. A run without joint limit tests says nothing about the kinematics: a robot can fold
    through itself and still report "no collision". Outside the acceptance run: `vc_simulation_settings joint_limit_tests=["value"]`.
+   VC keeps the joint limit tests only while an action (message, highlight or stop) is set; without one they read back as
+   none. Both the tool and the acceptance run set "message" in that case.
 2. Transfers between stations on different sides of the robot are PTP moves (rotation about J1) at an approach height above
    the highest obstacle. The Pick And Place Transport Controller drives the whole transfer with `LinkDefaults::ApproachMotion`:
    with LIN the straight line between pick and place can pass through the robot's base. `vc_pm_resources action=robot_stand`
@@ -669,6 +671,10 @@ Reading poses in your own scripts during a run: VC updates joint values and worl
 (at speed 20 rarely). Call `vc.getSimulation().update()` right before reading (verified in VC 5.1). Servo values of a
 running `srv.move` advance only at scheduler events, so read inside a script after `await vc.delay(...)`, not from
 outside while paused at an arbitrary time; `vc_relpose at_time_s=...` does that for you.
+In some sessions VC renders no frames at all during a fast run (SimulationRender is not raised, its collision events
+are missing too). The server therefore samples motion logs, throughput and collision checks every few hundredths of a
+second of SIMULATION time (ISimulation.ScheduleCallback) and calls update() first.
+
 ## Human poses (vc_human_pose, tested)
 
 - VC's human models (Human (Otto/Anna), Mannequin) have one servo controller with joints named like their nodes:
@@ -678,6 +684,26 @@ outside while paused at an arbitrary time; `vc_relpose at_time_s=...` does that 
 - `vc_human_pose pose={...} report=[right_hand, head]` gives boxes from the real mesh points (the component's bounding
   box is far too large for this). `path_check` interpolates between poses and checks edges ({x, z, toward}: beyond x the
   parts must stay above z) and boxes; the pose is restored unless keep_pose=true.
+- Joint signs (tested): Thigh + = leg forward, Calf - = knee bent, Spine + = bend forward, Arm + = arm forward, Elbow + =
+  elbow bent, Pelvis - = whole body lower (mm, the feet go down too).
+
+## Human motion programs (vc_human, tested)
+
+- For a worker WITHOUT Process Modeling (videos, glTF export): `vc_human steps=[...]` writes the component script
+  McpHumanProgram; it runs when the simulation starts. Steps: walk {to, via, rz, speed}, turn {rz}, pose {pose, time_s},
+  grasp {part, hand}, release {part, onto, at}, work {time_s}, wait {time_s}. `action=plan` gives the timeline only.
+- Natural motion: the human's HumanExecutor holds VC's own animation routines (Default_Walk, Default_WalkWithPart,
+  Default_Stand, Default_StandWithPart, Default_Pick, Default_Place, Default_Work ...: joint motion keyframes). Played as
+  joint motions they look robotic (kinks at every keyframe, turning on the spot). vc_human reads these keyframes from the
+  model, interpolates them with closed Catmull-Rom splines, eases poses in and out (smoothstep), fades the gait in and out
+  with the walking speed, ties the gait phase to the distance walked and turns into curves while walking.
+- grasp with hand=both: the part is held between the palms as in the carry pose (upright, its turn about Z kept); it hangs
+  on the right wrist node. release with `at` puts the part's origin at [x, y, z]; `onto` attaches it to a component.
+  VC's reset restores positions and attachments.
+- A human without a transport controller prints "Not connected to transport controller" at the start (its own
+  ResourceScript); harmless. A human driven by a transport controller must not get a program.
+- Feet stay on the floor: for every pose the Pelvis value is corrected from the foot mesh points.
+
 ## Own geometry: meshes and textures
 
 - `vc_feature action=create type=mesh sets=[{points, triangles, material}]` builds triangle geometry (one set per material)

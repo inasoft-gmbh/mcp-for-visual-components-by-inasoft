@@ -569,7 +569,7 @@ namespace VcMcp
         /// </summary>
         private static readonly HashSet<string> ReadingActions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "list", "status", "get", "export", "info", "check", "read", "test", "mesh", "agents", "data"
+            "list", "status", "get", "export", "info", "check", "read", "test", "mesh", "agents", "data", "plan", "poses"
         };
 
         /// <summary>vc_run_python code that probably changes the layout.</summary>
@@ -656,6 +656,8 @@ namespace VcMcp
                     return !Bool(args, "keep_pose");   // the pose is restored: reading only
                 case "vc_process_flow":
                     return args["steps"] == null;
+                case "vc_palletize":
+                    return Bool(args, "verify");   // checks the parts placed in the last run: a reset would remove them
                 case "vc_physics_settings":
                     return args["set"] == null && args["time_step_s"] == null;
                 default:
@@ -1118,6 +1120,11 @@ print('\n'.join(_out))
                 string norm = NormValue(wantedText);
                 List<string> hits = allowed.Where(x => NormValue(x) == norm).ToList();
                 if (hits.Count == 1) converted = wantedText = hits[0];
+                // refuse before setting: VC sometimes keeps the old value, sometimes takes a value outside the list
+                else
+                    throw new ArgumentException("'" + wantedText + "' is not an allowed value of " + owner + "." + p.Name + " (unchanged: '" +
+                                                Convert.ToString(p.Value, CultureInfo.InvariantCulture) + "'). Allowed values: " +
+                                                string.Join(", ", allowed.Take(40)) + (allowed.Count > 40 ? " ..." : ""));
             }
             UndoHelper.Run(scope =>
             {

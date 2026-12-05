@@ -1113,10 +1113,17 @@ namespace VcMcp
             ISimulation sim = App.Simulation;
             string mode = Str(a, "time_mode");
             if (!string.IsNullOrEmpty(mode)) SetTimeMode(ParseTimeMode(mode));
-            if (a["joint_limit_tests"] != null && a["joint_limit_tests"].Type != JTokenType.Null)
-                sim.JointLimitTests = (JointLimitTests)ParseFlags(a["joint_limit_tests"], JointTestNames.ToDictionary(p => p.Key, p => (int)p.Value), "joint_limit_tests");
+            // VC keeps joint limit tests only while an action is set (tests without an action read back as none):
+            // actions first, and 'message' when tests are switched on without any action
             if (a["joint_limit_actions"] != null && a["joint_limit_actions"].Type != JTokenType.Null)
                 sim.JointLimitTestSettings = (JointLimitTestSettings)ParseFlags(a["joint_limit_actions"], JointActionNames.ToDictionary(p => p.Key, p => (int)p.Value), "joint_limit_actions");
+            if (a["joint_limit_tests"] != null && a["joint_limit_tests"].Type != JTokenType.Null)
+            {
+                var tests = (JointLimitTests)ParseFlags(a["joint_limit_tests"], JointTestNames.ToDictionary(p => p.Key, p => (int)p.Value), "joint_limit_tests");
+                if (tests != JointLimitTests.None && sim.JointLimitTestSettings == JointLimitTestSettings.None)
+                    sim.JointLimitTestSettings = JointLimitTestSettings.MessagePanelOutput;
+                sim.JointLimitTests = tests;
+            }
             double? interval = Num(a, "joint_limit_test_interval_s");
             if (interval.HasValue) sim.JointLimitTestInterval = Math.Max(0.001, interval.Value);
         }

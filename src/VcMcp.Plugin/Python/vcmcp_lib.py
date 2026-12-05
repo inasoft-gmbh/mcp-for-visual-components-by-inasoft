@@ -9618,3 +9618,666 @@ def human_pose(a):
     if warnings:
         res["warnings"] = sorted(set(warnings))
     return res
+
+
+# ---------------------------------------------------------------- Human programs (vc_human)
+# A sequence of steps (walk, turn, pose, grasp, release, work, wait) written as a component script into the human model.
+# The motion keyframes (walk, walk with part, stand, carry, pick, place, work) are read from the model's own
+# HumanExecutor routines (Default_*), so each human model moves with its own animation; the script interpolates them
+# with closed Catmull-Rom splines (no kinks at the keyframes), eases poses in and out, fades the gait in and out, ties the
+# gait phase to the distance walked (no sliding feet) and turns into curves while walking. Fallback without routines:
+# a simple sine gait.
+
+_HUMAN_SCRIPT_NAME = "McpHumanProgram"
+
+_HUMAN_ROUTINES = {"walk": "Default_Walk", "walk_part": "Default_WalkWithPart", "stand": "Default_Stand",
+                   "carry": "Default_StandWithPart", "pick": "Default_Pick", "place": "Default_Place",
+                   "work": "Default_Work", "tool": "Default_StandWithTool", "walk_tool": "Default_WalkWithTool"}
+
+# own poses on top of 'stand' (degrees; Pelvis in mm is corrected so the feet stay on the floor)
+_HUMAN_EXTRA_POSES = {
+    "reach_forward": {"Spine": 10, "RArm": 80, "LArm": 80, "RElbow": 10, "LElbow": 10},
+    "reach_low": {"Spine": 55, "Neck": -15, "RArm": 65, "LArm": 65, "RElbow": 10, "LElbow": 10},
+    "squat": {"RThigh": 95, "LThigh": 95, "RCalf": -125, "LCalf": -125, "RFoot": 30, "LFoot": 30, "Spine": 25,
+              "RArm": 55, "LArm": 55},
+}
+
+_HUMAN_SCRIPT = r'''# vc_human program (MCP by Inasoft): runs the steps below during the simulation. Change it with vc_human.
+import vcCore as vc, json, math
+comp = vc.getComponent()
+PROGRAM = json.loads(r"""__PROGRAM__""")
+DT = PROGRAM["dt"]
+NAMES = PROGRAM["joints"]
+POSES = PROGRAM["poses"]
+CYCLES = PROGRAM["cycles"]
+held = []
+
+
+def _servo():
+    for b in comp.Behaviors:
+        if "SERVO_CONTROLLER" in str(b.Type) and b.JointCount >= 10:
+            return b
+
+
+SRV = _servo()
+
+
+def _smooth(u):
+    u = max(0.0, min(1.0, u))
+    return u * u * (3.0 - 2.0 * u)
+
+
+def _cr(p0, p1, p2, p3, u):
+    u2 = u * u
+    return 0.5 * (2 * p1 + (p2 - p0) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u2 + (3 * p1 - p0 - 3 * p2 + p3) * u2 * u)
+
+
+def _cycle(keys, phase):
+    n = len(keys)
+    if n == 1:
+        return list(keys[0])
+    x = (phase % 1.0) * n
+    i = int(math.floor(x))
+    u = x - i
+    k0, k1, k2, k3 = keys[(i - 1) % n], keys[i % n], keys[(i + 1) % n], keys[(i + 2) % n]
+    return [_cr(a, b, c, d, u) for a, b, c, d in zip(k0, k1, k2, k3)]
+
+
+def _mix(a, b, w):
+    return [x + (y - x) * w for x, y in zip(a, b)]
+
+
+def _set(vals):
+    SRV.moveImmediate([float(v) for v in vals])
+
+
+def _now():
+    return [j.CurrentValue for j in SRV.Joints]
+
+
+def _xyh():
+    m = comp.PositionMatrix
+    return m.P.X, m.P.Y, math.degrees(math.atan2(m.N.Y, m.N.X)), m.P.Z
+
+
+def _place(x, y, h, z):
+    m = vc.vcMatrix.new()
+    m.translateAbs(x, y, z)
+    m.rotateRelZ(h)
+    comp.PositionMatrix = m
+
+
+def _angle(a):
+    return (a + 180.0) % 360.0 - 180.0
+
+
+async def _tween(target, t):
+    start = _now()
+    n = max(1, int(round(t / DT)))
+    for k in range(1, n + 1):
+        await vc.delay(t / n)
+        _set(_mix(start, target, _smooth(k / float(n))))
+
+
+def _base():
+    return POSES["carry"] if held else POSES["stand"]
+
+
+async def _turn(h_to, rate):
+    x, y, h0, z = _xyh()
+    d = _angle(h_to - h0)
+    if abs(d) < 0.5:
+        return
+    t = abs(d) / rate
+    n = max(1, int(round(t / DT)))
+    keys = CYCLES["walk_part" if held else "walk"]
+    for k in range(1, n + 1):
+        await vc.delay(t / n)
+        u = k / float(n)
+        _place(x, y, h0 + d * _smooth(u), z)
+        # small steps on the spot while turning
+        if keys and abs(d) > 20:
+            _set(_mix(_base(), _cycle(keys, u * abs(d) / 180.0), 0.35 * math.sin(math.pi * u)))
+
+
+async def _walk(st):
+    x0, y0, h0, z = _xyh()
+    pts = [(x0, y0)] + [tuple(p[:2]) for p in st["points"]]
+    seg = []
+    for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+        L = math.hypot(bx - ax, by - ay)
+        if L > 1e-6:
+            seg.append((ax, ay, bx, by, L))
+    total = sum(s[4] for s in seg)
+    if total < 1e-6:
+        return
+
+    def at(s):
+        s = max(0.0, min(total, s))
+        for ax, ay, bx, by, L in seg:
+            if s <= L:
+                return ax + (bx - ax) * s / L, ay + (by - ay) * s / L
+            s -= L
+        return seg[-1][2], seg[-1][3]
+
+    def heading(s):
+        w = st["corner_mm"]
+        ax, ay = at(s - w)
+        bx, by = at(s + w)
+        if math.hypot(bx - ax, by - ay) < 1e-6:
+            ax, ay, bx, by = seg[0][0], seg[0][1], seg[0][2], seg[0][3]
+        return math.degrees(math.atan2(by - ay, bx - ax))
+
+    first = heading(0.0)
+    if abs(_angle(first - h0)) > st["turn_in_place_deg"]:
+        await _turn(first, st["turn_rate"])
+        x0, y0, h0, z = _xyh()
+    keys = CYCLES["walk_part" if held else "walk"]
+    speed = st["speed"]
+    # ease in and out over 'ramp' seconds each: time = distance / speed + ramp
+    ramp = min(st["ramp_s"], total / speed)
+    t_total = total / speed + ramp
+    n = max(1, int(math.ceil(t_total / DT)))
+    stride = st["stride_mm"]
+    hd = h0
+    for k in range(1, n + 1):
+        await vc.delay(t_total / n)
+        t = t_total * k / float(n)
+        # speed profile: ease in and out over 'ramp' (distance = integral of the profile)
+        if ramp > 0 and t < ramp:
+            s = speed * t * t / (2 * ramp)
+        elif ramp > 0 and t > t_total - ramp:
+            r = t_total - t
+            s = total - speed * r * r / (2 * ramp)
+        else:
+            s = speed * (t - ramp / 2.0) if ramp > 0 else speed * t
+        s = max(0.0, min(total, s))
+        x, y = at(s)
+        hd = hd + _angle(heading(s) - hd) * min(1.0, st["turn_follow"] * (t_total / n))
+        _place(x, y, hd, z)
+        amp = min(1.0, t / ramp, (t_total - t) / ramp) if ramp > 0 else 1.0
+        if keys:
+            _set(_mix(_base(), _cycle(keys, s / stride), _smooth(amp)))
+        else:
+            ph = 2 * math.pi * s / stride
+            v = list(_base())
+            th = 20 * math.sin(ph) * amp
+            for nm, val in (("RThigh", th), ("LThigh", -th), ("RCalf", -35 * max(0.0, math.cos(ph)) * amp),
+                            ("LCalf", -35 * max(0.0, -math.cos(ph)) * amp)):
+                if nm in NAMES:
+                    v[NAMES.index(nm)] = val
+            _set(v)
+    _set(_base())
+    if st.get("rz") is not None:
+        await _turn(float(st["rz"]), st["turn_rate"])
+
+
+def _world():
+    return vc.getWorld()
+
+
+def _hand_point(hand):
+    pts = []
+    for nm, off in PROGRAM["hands"].items():
+        if hand == "both" or hand == nm:
+            node = comp.findNode(off["node"])
+            if node is None:
+                continue
+            m = node.WorldPositionMatrix
+            o = off["offset"]
+            pts.append((m.N.X * o[0] + m.O.X * o[1] + m.A.X * o[2] + m.P.X,
+                        m.N.Y * o[0] + m.O.Y * o[1] + m.A.Y * o[2] + m.P.Y,
+                        m.N.Z * o[0] + m.O.Z * o[1] + m.A.Z * o[2] + m.P.Z))
+    if not pts:
+        return None
+    return [sum(p[i] for p in pts) / len(pts) for i in range(3)]
+
+
+def _grasp(st):
+    part = _world().findComponent(st["part"])
+    if part is None:
+        print("vc_human %s: part %s not found at t=%.2f" % (comp.Name, st["part"], vc.getSimulation().SimTime))
+        return
+    vc.getSimulation().update()
+    hand = st.get("hand") or "both"
+    node = comp.findNode(PROGRAM["hands"]["left" if hand == "left" else "right"]["node"])
+    keep = part.WorldPositionMatrix
+    if st.get("snap", True):
+        target = _hand_point(hand)
+        bb = part.BoundingBox
+        c = bb.Center
+        m = keep
+        cw = (m.N.X * c.X + m.O.X * c.Y + m.A.X * c.Z + m.P.X, m.N.Y * c.X + m.O.Y * c.Y + m.A.Y * c.Z + m.P.Y,
+              m.N.Z * c.X + m.O.Z * c.Y + m.A.Z * c.Z + m.P.Z)
+        if target is not None:
+            keep = vc.vcMatrix.new(keep)
+            keep.translateAbs(target[0] - cw[0], target[1] - cw[1], target[2] - cw[2])
+    carry = PROGRAM.get("carry")
+    if hand == "both" and st.get("snap", True) and carry:
+        # held between the palms as in the carry pose: upright, its turn about Z relative to the person kept
+        person = comp.WorldPositionMatrix
+        inv_p = vc.vcMatrix.new(person)
+        inv_p.invert()
+        yaw = (inv_p * part.WorldPositionMatrix).WPR.Z
+        mid = vc.vcMatrix.new()
+        mid.WPR = vc.vcVector.new(0, 0, yaw)
+        mid.P = vc.vcVector.new(*carry["mid"])
+        c = part.BoundingBox.Center
+        neg = vc.vcMatrix.new()
+        neg.P = vc.vcVector.new(-c.X, -c.Y, -c.Z)
+        wrist = vc.vcMatrix.new()
+        wrist.WPR = vc.vcVector.new(*carry["wrist_wpr"])
+        wrist.P = vc.vcVector.new(*carry["wrist_p"])
+        wrist.invert()
+        node.attachChild(part)
+        part.PositionMatrix = wrist * mid * neg
+        held.append(part)
+        return
+    node.attachChild(part)
+    inv = node.WorldPositionMatrix
+    inv.invert()
+    part.PositionMatrix = inv * keep
+    held.append(part)
+
+
+def _release(st):
+    names = st.get("part")
+    parts = [p for p in held if not names or p.Name == names]
+    onto = _world().findComponent(st["onto"]) if st.get("onto") else None
+    for p in parts:
+        keep = p.WorldPositionMatrix
+        if st.get("at") is not None:
+            keep = vc.vcMatrix.new(keep)
+            a = st["at"]
+            keep.translateAbs(a[0] - keep.P.X, a[1] - keep.P.Y, a[2] - keep.P.Z)
+        if onto is not None:
+            onto.attachChild(p)
+            inv = onto.WorldPositionMatrix
+            inv.invert()
+            p.PositionMatrix = inv * keep
+        else:
+            _world().attachChild(p)
+            p.PositionMatrix = keep
+        held.remove(p)
+
+
+async def _work(st):
+    keys = CYCLES.get("work") or [POSES["stand"]]
+    period = PROGRAM["work_period_s"]
+    # easing in and out is part of time_s
+    blend = min(0.5, float(st["time_s"]) / 4.0)
+    t_total = float(st["time_s"]) - 2 * blend
+    await _tween(_cycle(keys, 0.0), blend)
+    n = max(1, int(round(t_total / DT)))
+    for k in range(1, n + 1):
+        await vc.delay(t_total / n)
+        _set(_cycle(keys, (t_total * k / n) / period))
+    await _tween(_base(), blend)
+
+
+async def OnRun():
+    if SRV is None:
+        print("vc_human %s: no servo controller with body joints" % comp.Name)
+        return
+    sim = vc.getSimulation()
+    if PROGRAM.get("start_s"):
+        await vc.delay(PROGRAM["start_s"])
+    for rep in range(max(1, int(PROGRAM.get("repeat", 1)))):
+        for i, st in enumerate(PROGRAM["steps"]):
+            kind = st["type"]
+            if kind == "walk":
+                await _walk(st)
+            elif kind == "turn":
+                await _turn(float(st["rz"]), st["turn_rate"])
+            elif kind == "pose":
+                await _tween(st["values"], float(st["time_s"]))
+            elif kind == "wait":
+                await vc.delay(float(st["time_s"]))
+            elif kind == "work":
+                await _work(st)
+            elif kind == "grasp":
+                _grasp(st)
+            elif kind == "release":
+                _release(st)
+            if PROGRAM.get("trace"):
+                print("vc_human %s: step %d %s done at t=%.3f" % (comp.Name, i + 1, kind, sim.SimTime))
+    print("vc_human %s: program finished at t=%.3f" % (comp.Name, sim.SimTime))
+'''
+
+
+def _human_routine_keys(c, names):
+    """Keyframes (joint vectors) and cycle times of the human's Default_* routines; {} if the model has none."""
+    out = {}
+    ex = None
+    for b in c.Behaviors:
+        if "ROBOT_EXECUTOR" in str(b.Type):
+            ex = b
+            break
+    if ex is None:
+        return out
+    try:
+        routines = {r.Name: r for r in ex.Program.Routines}
+    except Exception:
+        return out
+
+    def collect(stmts, acc):
+        for s in stmts:
+            t = str(s.Type).split(".")[-1]
+            if t == "JOINT_MOTION":
+                try:
+                    vals = [float(v) for v in s.Positions[0].JointValues]
+                    if len(vals) == len(names):
+                        acc.append((vals, float(getattr(s, "CycleTime", 0.2) or 0.2)))
+                except Exception:
+                    pass
+            for sc in getattr(s, "Scopes", None) or []:
+                collect(list(sc.Statements), acc)
+
+    for key, rname in _HUMAN_ROUTINES.items():
+        r = routines.get(rname)
+        if r is None:
+            continue
+        acc = []
+        collect(list(r.Statements), acc)
+        if acc:
+            out[key] = acc
+    return out
+
+
+def _human_feet_floor(c, srv, names, vals, cache):
+    """Pelvis correction (mm) so the lowest foot point stays at the height it has in the zero pose."""
+    if "Pelvis" not in names:
+        return vals
+    if "feet" not in cache:
+        cache["feet"] = [_human_points(c, p) for p in ("right_foot", "left_foot")]
+        _human_set(srv, [0.0] * len(names))
+        cache["floor"] = min(min(p[2] for p in _human_part_points(c, n, pts, "person")) for _, n, pts in cache["feet"])
+    _human_set(srv, vals)
+    low = min(min(p[2] for p in _human_part_points(c, n, pts, "person")) for _, n, pts in cache["feet"])
+    v = list(vals)
+    v[names.index("Pelvis")] += cache["floor"] - low
+    return v
+
+
+def _human_hand_offsets(c, srv, names):
+    """Hand centre (mesh points) in the wrist node's frame, for snapping a grasped part between the hands."""
+    out = {}
+    for side, part in (("right", "right_hand"), ("left", "left_hand")):
+        try:
+            node_name, node, pts = _human_points(c, part)
+        except ValueError:
+            continue
+        if not pts:
+            continue
+        ctr = [sum(p[i] for p in pts) / len(pts) for i in range(3)]
+        out[side] = {"node": node_name, "offset": [_r(v) for v in ctr]}
+    return out
+
+
+def _human_carry_frame(c, srv, carry_pose, hands):
+    """In the carry pose: right wrist pose and the point between the palms, both in the person's frame (None if unknown)."""
+    if "right" not in hands or "left" not in hands:
+        return None
+    _human_set(srv, carry_pose)
+    inv = vc.vcMatrix.new(c.WorldPositionMatrix)
+    inv.invert()
+    pts = []
+    wrist = None
+    for side in ("right", "left"):
+        node = c.findNode(hands[side]["node"])
+        if node is None:
+            return None
+        m = inv * node.WorldPositionMatrix
+        if side == "right":
+            wrist = m
+        pts.append(_human_transform(m, [tuple(hands[side]["offset"])])[0])
+    mid = [_r((pts[0][i] + pts[1][i]) / 2.0) for i in range(3)]
+    return {"mid": mid, "wrist_p": [_r(wrist.P.X), _r(wrist.P.Y), _r(wrist.P.Z)],
+            "wrist_wpr": [_r(wrist.WPR.X), _r(wrist.WPR.Y), _r(wrist.WPR.Z)]}
+
+
+def _human_xy(v, what):
+    if not isinstance(v, (list, tuple)) or len(v) < 2:
+        raise ValueError("%s: [x, y] in mm (world)." % what)
+    return [float(v[0]), float(v[1])]
+
+
+def human_program(a):
+    """vc_human: writes, shows or removes the motion program of a human model (component script McpHumanProgram)."""
+    import json
+    c = _comp(_need(a, "component"))
+    srv = _human_servo(c)
+    action = (a.get("action") or "set").lower()
+    script = None
+    for b in c.Behaviors:
+        if b.Name == _HUMAN_SCRIPT_NAME:
+            script = b
+    if action == "delete":
+        if script is None:
+            return {"component": c.Name, "deleted": False, "note": "No vc_human program in this human."}
+        script.delete()
+        _world().LayoutModified = True
+        return {"component": c.Name, "deleted": True}
+    names = [j.Name for j in srv.Joints]
+    original = [j.CurrentValue for j in srv.Joints]
+    keys = _human_routine_keys(c, names)
+    if action == "poses":
+        return {"component": c.Name, "from_model": sorted(keys), "own": sorted(_HUMAN_EXTRA_POSES),
+                "note": "Poses for steps of type pose: these names, or joint values {Joint: degrees} on top of 'stand'. "
+                        "walk/walk_part/work are motion cycles, used automatically."}
+    if action == "get":
+        if script is None:
+            return {"component": c.Name, "program": None}
+        txt = script.Script
+        i = txt.find('r"""') + 4
+        j = txt.find('"""', i)
+        try:
+            prog = json.loads(txt[i:j])
+        except Exception:
+            prog = None
+        return {"component": c.Name, "program": prog and prog.get("request"), "timeline": prog and prog.get("timeline")}
+    if action not in ("set", "plan"):
+        raise ValueError("action: set (default), plan, get, poses, delete")
+    steps_in = a.get("steps")
+    if not isinstance(steps_in, list) or not steps_in:
+        raise ValueError("steps: a list, e.g. [{\"type\": \"walk\", \"to\": [2000, 0]}, {\"type\": \"pose\", \"pose\": \"pick\"}, "
+                         "{\"type\": \"grasp\", \"part\": \"Box\"}, {\"type\": \"walk\", \"to\": [4000, 1000], \"rz\": 90}, "
+                         "{\"type\": \"release\", \"onto\": \"Table\"}]")
+    warnings = []
+    props = {p.Name: p for p in c.Properties}
+
+    def prop(n, d):
+        try:
+            return float(props[n].Value) if n in props else d
+        except Exception:
+            return d
+
+    height = prop("HumanHeight", 1750.0)
+    move_speed = float(a.get("speed") or prop("MoveSpeed", 1200.0))
+    loaded_speed = float(a.get("speed_loaded") or prop("MoveSpeedLoaded", min(move_speed, 1000.0)))
+    turn_rate = float(a.get("turn_speed") or prop("TurnSpeed", 180.0))
+    dt = float(a.get("dt") or 0.04)
+    zero = [0.0] * len(names)
+    cache = {}
+    poses = {}
+    try:
+        for k in ("stand", "carry", "pick", "place", "tool"):
+            if k in keys:
+                poses[k] = _human_feet_floor(c, srv, names, keys[k][0][0], cache)
+        poses.setdefault("stand", zero)
+        if "carry" not in poses:
+            v = list(poses["stand"])
+            for n, val in (("RArm", 10), ("LArm", 10), ("RElbow", 75), ("LElbow", 75)):
+                if n in names:
+                    v[names.index(n)] = val
+            poses["carry"] = v
+
+        def resolve(p, where):
+            if isinstance(p, str):
+                if p in poses:
+                    return poses[p]
+                if p in _HUMAN_EXTRA_POSES:
+                    p = _HUMAN_EXTRA_POSES[p]
+                else:
+                    raise ValueError("%s: unknown pose '%s'. Poses: %s, or {Joint: degrees}." %
+                                     (where, p, ", ".join(sorted(set(poses) | set(_HUMAN_EXTRA_POSES)))))
+            if not isinstance(p, dict):
+                raise ValueError("%s: pose is a name or {Joint: degrees}." % where)
+            v = list(poses["stand"])
+            low = {n.lower(): n for n in names}
+            for k, val in p.items():
+                n = low.get(str(k).lower())
+                if n is None:
+                    raise ValueError("%s: unknown joint %s. Joints: %s" % (where, k, ", ".join(names)))
+                v[names.index(n)] = float(val)
+            return _human_feet_floor(c, srv, names, v, cache)
+
+        extra = {k: resolve(k, "pose") for k in _HUMAN_EXTRA_POSES}
+        hands = _human_hand_offsets(c, srv, names)
+        carry = _human_carry_frame(c, srv, poses["carry"], hands)
+    finally:
+        _human_set(srv, original)
+    poses.update(extra)
+    cycles = {}
+    for k in ("walk", "walk_part", "work"):
+        if k in keys and len(keys[k]) >= 2:
+            cycles[k] = [v for v, _ in keys[k]]
+    if "walk" not in cycles:
+        warnings.append("The model has no Default_Walk routine: a simple sine gait is used.")
+    if "walk_part" not in cycles and "walk" in cycles:
+        # carrying: legs of the walk cycle, arms of the carry pose
+        arm = [i for i, n in enumerate(names) if n[1:] in ("Arm", "ArmTwist", "Elbow", "ForeArm", "Wrist")]
+        cycles["walk_part"] = [[poses["carry"][i] if i in arm else v[i] for i in range(len(v))] for v in cycles["walk"]]
+    work_period = sum(t for _, t in keys.get("work", [])) or 3.0
+    m = c.PositionMatrix
+    x, y = m.P.X, m.P.Y
+    h = math.degrees(math.atan2(m.N.Y, m.N.X))
+    holding = False
+    t = float(a.get("start_s") or 0.0)
+    steps, timeline = [], []
+    parent = c.Parent
+    if parent is not None and getattr(parent, "Name", None) not in (None, "", _world().Name) and isinstance(parent, vc.vcComponent):
+        warnings.append("%s is attached to %s: walk targets are in its parent's coordinates." % (c.Name, parent.Name))
+    for i, s in enumerate(steps_in):
+        where = "step %d" % (i + 1)
+        if not isinstance(s, dict) or "type" not in s:
+            raise ValueError("%s: {\"type\": walk|turn|pose|grasp|release|work|wait, ...}" % where)
+        kind = str(s["type"]).lower()
+        st = {"type": kind}
+        t0 = t
+        if kind == "walk":
+            pts = [_human_xy(p, where + " via") for p in (s.get("via") or [])]
+            if s.get("to") is None:
+                raise ValueError(where + ": walk needs 'to': [x, y].")
+            pts.append(_human_xy(s["to"], where + " to"))
+            speed = float(s.get("speed") or (loaded_speed if holding else move_speed))
+            if speed <= 0:
+                raise ValueError(where + ": speed > 0")
+            st.update({"points": pts, "speed": speed, "turn_rate": turn_rate, "rz": s.get("rz"),
+                       "ramp_s": float(s.get("ramp_s", 0.6)), "corner_mm": float(s.get("corner_mm", 300.0)),
+                       "turn_in_place_deg": float(s.get("turn_in_place_deg", 60.0)), "turn_follow": 6.0,
+                       # stride (two steps) grows with the speed, about 0.8 x body height at a normal pace
+                       "stride_mm": float(s.get("stride_mm") or height * 0.8 * (0.75 + 0.25 * min(2.0, speed / 1200.0)))})
+            length = 0.0
+            px, py = x, y
+            first = None
+            for qx, qy in pts:
+                L = math.hypot(qx - px, qy - py)
+                if L > 1e-6 and first is None:
+                    first = math.degrees(math.atan2(qy - py, qx - px))
+                length += L
+                px, py = qx, qy
+            if first is not None and abs((first - h + 180) % 360 - 180) > st["turn_in_place_deg"]:
+                t += abs((first - h + 180) % 360 - 180) / turn_rate
+            ramp = min(st["ramp_s"], length / speed) if length > 0 else 0
+            t += length / speed + ramp  # easing in and out adds one ramp
+            if pts:
+                if first is not None:
+                    lx, ly = (pts[-2] if len(pts) > 1 else [x, y])
+                    h = math.degrees(math.atan2(pts[-1][1] - ly, pts[-1][0] - lx))
+                x, y = pts[-1]
+            if s.get("rz") is not None:
+                t += abs((float(s["rz"]) - h + 180) % 360 - 180) / turn_rate
+                h = float(s["rz"])
+            if length > 15000:
+                warnings.append("%s: %.0f m in one walk; a navigation mesh with obstacles: vc_navigation." % (where, length / 1000))
+            timeline.append({"step": i + 1, "type": kind, "from_s": round(t0, 2), "to_s": round(t, 2), "length_mm": round(length),
+                             "end": [round(x), round(y)], "speed": speed})
+        elif kind == "turn":
+            if s.get("rz") is None:
+                raise ValueError(where + ": turn needs 'rz' (heading in degrees, world).")
+            st.update({"rz": float(s["rz"]), "turn_rate": turn_rate})
+            t += abs((float(s["rz"]) - h + 180) % 360 - 180) / turn_rate
+            h = float(s["rz"])
+            timeline.append({"step": i + 1, "type": kind, "from_s": round(t0, 2), "to_s": round(t, 2), "rz": h})
+        elif kind == "pose":
+            p = s.get("pose") if s.get("pose") is not None else s.get("joints")
+            if p is None:
+                raise ValueError(where + ": pose needs 'pose' (name or {Joint: degrees}).")
+            if isinstance(p, str) and p in poses:
+                vals = poses[p]
+            else:
+                try:
+                    vals = resolve(p, where)
+                finally:
+                    _human_set(srv, original)
+            st.update({"values": [round(v, 3) for v in vals], "time_s": float(s.get("time_s", 0.6))})
+            t += st["time_s"]
+            timeline.append({"step": i + 1, "type": kind, "pose": p if isinstance(p, str) else "joints", "from_s": round(t0, 2), "to_s": round(t, 2)})
+        elif kind in ("wait", "work"):
+            st["time_s"] = float(s.get("time_s") or 0)
+            if st["time_s"] <= 0:
+                raise ValueError(where + ": %s needs time_s > 0." % kind)
+            t += st["time_s"]
+            timeline.append({"step": i + 1, "type": kind, "from_s": round(t0, 2), "to_s": round(t, 2)})
+        elif kind == "grasp":
+            if not s.get("part"):
+                raise ValueError(where + ": grasp needs 'part' (component name).")
+            if _world().findComponent(s["part"]) is None:
+                warnings.append("%s: %s is not in the layout now (fine if it is created during the run)." % (where, s["part"]))
+            hand = str(s.get("hand") or "both").lower()
+            if hand not in ("both", "right", "left"):
+                raise ValueError(where + ": hand = both, right or left.")
+            st.update({"part": s["part"], "hand": hand, "snap": bool(s.get("snap", True))})
+            holding = True
+            timeline.append({"step": i + 1, "type": kind, "part": s["part"], "at_s": round(t, 2)})
+        elif kind == "release":
+            if s.get("onto") and _world().findComponent(s["onto"]) is None:
+                raise ValueError("%s: component %s not found." % (where, s["onto"]))
+            st.update({"part": s.get("part"), "onto": s.get("onto"), "at": s.get("at")})
+            holding = False
+            timeline.append({"step": i + 1, "type": kind, "at_s": round(t, 2), "onto": s.get("onto")})
+        else:
+            raise ValueError("%s: unknown type %s (walk, turn, pose, grasp, release, work, wait)." % (where, kind))
+        steps.append(st)
+    if holding and not any(s["type"] == "release" for s in steps):
+        warnings.append("The program grasps a part and never releases it: it stays in the hand (VC's reset puts it back).")
+    if steps and steps[0]["type"] == "grasp":
+        warnings.append("Grasp as the first step: the hands are in the stand pose; a pose 'pick' before it looks natural.")
+    program = {"dt": dt, "joints": names, "poses": {k: [round(x_, 3) for x_ in v] for k, v in poses.items()},
+               "cycles": {k: [[round(x_, 3) for x_ in v] for v in vs] for k, vs in cycles.items()},
+               "work_period_s": work_period, "hands": hands, "carry": carry, "steps": steps, "start_s": float(a.get("start_s") or 0),
+               "repeat": int(a.get("repeat") or 1), "trace": bool(a.get("trace")), "request": steps_in, "timeline": timeline}
+    res = {"component": c.Name, "duration_s": round(t - float(a.get("start_s") or 0), 2), "end_s": round(t, 2),
+           "timeline": timeline, "motion_source": "model routines (%s)" % ", ".join(sorted(keys)) if keys else "built-in sine gait",
+           "speeds": {"walk": move_speed, "loaded": loaded_speed, "turn_deg_s": turn_rate}}
+    if action == "plan":
+        res["note"] = "Plan only; nothing was written. action=set writes the program."
+    else:
+        src = _HUMAN_SCRIPT.replace("__PROGRAM__", json.dumps(program).replace('"""', '\\"\\"\\"'))
+        created = script is None
+        if created:
+            script = c.createBehavior(vb.vcBehaviorType.PYTHON_SCRIPT, _HUMAN_SCRIPT_NAME)
+        elif script.Script == src:
+            script.Script = src + "\n"
+        script.Script = src
+        _world().LayoutModified = True
+        res["script"] = _HUMAN_SCRIPT_NAME
+        res["created"] = created
+        res["note"] = ("Runs from t=%s s when the simulation starts (vc_simulation_run). The motion keyframes come from the "
+                       "model; poses ease in and out, the gait follows the distance walked. Grasped parts hang on the "
+                       "wrist node and move with the hand; VC's reset puts them back. Messages: vc_get_messages contains='vc_human'."
+                       % (a.get("start_s") or 0))
+    if warnings:
+        res["warnings"] = warnings
+    return res

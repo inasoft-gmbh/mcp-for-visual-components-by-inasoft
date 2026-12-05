@@ -29,6 +29,10 @@ namespace VcMcp
             private ISimWorld world;
             private ISimulation simulation;
             private bool switchedOn;
+            private SimTicker ticker;
+
+            /// <summary>Seconds of simulation time between two fallback checks (VC does not raise collision events in every session).</summary>
+            private const double FallbackInterval = 0.05;
 
             private CollisionCheck(SimRunMonitor monitor, List<string[]> ignore, bool stopOnCollision)
             {
@@ -134,6 +138,7 @@ namespace VcMcp
                     notes.Add("VC's collision detection was off; it was switched on for this run (also for the detectors of the layout) and then off again.");
                 }
                 Test(simulation.Elapsed);
+                if (detectors.Count > 0) ticker = SimTicker.Start(simulation, FallbackInterval, Test);
             }
 
             /// <summary>Fallback check (at the start, regularly during the run and at the end).</summary>
@@ -175,6 +180,8 @@ namespace VcMcp
             /// <summary>Removes the temporary detectors and restores VC's collision detection switch. Safe to call twice.</summary>
             public void Dispose()
             {
+                ticker?.Stop();
+                ticker = null;
                 for (int i = 0; i < detectors.Count; i++)
                 {
                     ICollisionDetector det = detectors[i];

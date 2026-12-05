@@ -14,8 +14,8 @@ namespace VcMcp
     /// <summary>
     /// vc_throughput: records when products leave (and enter) components during a run and reports the cycle time between
     /// them (mean, min, max, standard deviation) and parts per hour, optionally only after a warm-up. The counters of VC's
-    /// statistics are read whenever a component changes its statistics state (exact simulation time) and with every
-    /// rendered frame. The same recorder gives vc_simulation_run with warmup_s the counts after the warm-up.
+    /// statistics are read whenever a component changes its statistics state (exact simulation time) and every 0.1 s of
+    /// simulation time (SimTicker). The same recorder gives vc_simulation_run with warmup_s the counts after the warm-up.
     /// </summary>
     public static partial class VcTools
     {
@@ -82,6 +82,7 @@ namespace VcMcp
             private readonly object sync = new object();
             private ISimulation simulation;
             private EventHandler<EventArgs> render;
+            private SimTicker ticker;
             private double after, start, lastSample = double.NaN, maxGap;
             private bool warmupOnly, includeTimes, explicitNames;
 
@@ -129,12 +130,15 @@ namespace VcMcp
                 }
                 render = (s, args) => SampleAll();
                 simulation.SimulationRender += render;
+                // frames are not rendered in every session: also sample by simulation time
+                ticker = SimTicker.Start(sim, 0.1, t => SampleAll());
             }
 
             public void Stop()
             {
                 if (simulation == null) return;
                 SampleAll();
+                ticker?.Stop();
                 try { simulation.SimulationRender -= render; } catch (Exception) { }
                 foreach (Entry e in entries)
                     if (e.Handler != null)
@@ -174,6 +178,15 @@ namespace VcMcp
                 catch (Exception)
                 {
                 }
+            }
+
+            /// <summary>Time stamps of departures: products within 1 ms count as one (they left together).</summary>
+            private static List<double> Departures(List<double> times)
+            {
+                var list = new List<double>();
+                foreach (double t in times)
+                    if (list.Count == 0 || t - list[list.Count - 1] > 1e-3) list.Add(t);
+                return list;
             }
 
             public void Report(JObject result)
@@ -218,17 +231,25 @@ namespace VcMcp
                             ["measured_on"] = ReferenceEquals(basis, outs) ? "out" : "in",
                             ["parts_per_hour"] = Math.Round(basis.Count / window * 3600.0, 1)
                         };
-                        if (basis.Count >= 2)
+                        // products that leave together (a pallet with its parts attached, a batch) count as one departure
+                        List<double> departures = Departures(basis);
+                        if (departures.Count < basis.Count)
                         {
-                            List<double> d = basis.Zip(basis.Skip(1), (x, y) => y - x).ToList();
+                            o["departures"] = departures.Count;
+                            o["products_per_departure"] = R(basis.Count / (double)Math.Max(1, departures.Count));
+                            o["departures_per_hour"] = Math.Round(departures.Count / window * 3600.0, 1);
+                        }
+                        if (departures.Count >= 2)
+                        {
+                            List<double> d = departures.Zip(departures.Skip(1), (x, y) => y - x).ToList();
                             double mean = d.Average();
                             double sd = Math.Sqrt(d.Sum(x => (x - mean) * (x - mean)) / d.Count);
                             o["cycle_time_s"] = new JObject
                             {
                                 ["mean"] = R(mean), ["min"] = R(d.Min()), ["max"] = R(d.Max()), ["std_dev"] = R(sd), ["intervals"] = d.Count
                             };
-                            o["first_s"] = R(basis[0]);
-                            o["last_s"] = R(basis[basis.Count - 1]);
+                            o["first_s"] = R(departures[0]);
+                            o["last_s"] = R(departures[departures.Count - 1]);
                             if (mean > 1e-9) o["parts_per_hour_from_cycle"] = Math.Round(3600.0 / mean, 1);
                         }
                         if (includeTimes) o["times_s"] = new JArray(basis.Take(200).Select(x => (JToken)R(x)));
@@ -240,9 +261,10 @@ namespace VcMcp
                         ["window_s"] = R(window),
                         ["components"] = arr,
                         ["max_sample_gap_s"] = R(maxGap),
-                        ["note"] = "Time stamps come from the statistics state changes (exact) and the rendered frames (up to " +
-                                   "max_sample_gap_s late). parts_per_hour = products in the window / window; parts_per_hour_from_cycle = " +
-                                   "3600 / mean cycle time."
+                        ["note"] = "Time stamps come from the statistics state changes (exact) and samples every 0.1 s of simulation time " +
+                                   "(up to max_sample_gap_s late). Products that leave at the same time (a pallet with its attached parts) are " +
+                                   "one departure: cycle_time_s is the time between departures, products_per_departure says how many go together. " +
+                                   "parts_per_hour = products in the window / window; parts_per_hour_from_cycle = 3600 / mean cycle time."
                     };
                 }
             }

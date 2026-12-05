@@ -27,6 +27,7 @@ namespace VcMcp
         {
             private ISimulation simulation;
             private JointLimitTests previous;
+            private JointLimitTestSettings previousActions;
             private EventHandler<JointLimitExceededEventArgs> handler;
             public bool SwitchedOn { get; private set; }
             public bool TestsOn { get; private set; }
@@ -34,9 +35,12 @@ namespace VcMcp
             /// <summary>UI thread.</summary>
             public static JointLimitWatch Start(ISimulation simulation, SimRunMonitor monitor, bool acceptance)
             {
-                var w = new JointLimitWatch { simulation = simulation, previous = simulation.JointLimitTests };
+                var w = new JointLimitWatch { simulation = simulation, previous = simulation.JointLimitTests, previousActions = simulation.JointLimitTestSettings };
                 if (acceptance && (w.previous & JointLimitTests.Value) == 0)
                 {
+                    // VC keeps the tests only while an action is set (without one they read back as none)
+                    if (w.previousActions == JointLimitTestSettings.None)
+                        simulation.JointLimitTestSettings = JointLimitTestSettings.MessagePanelOutput;
                     simulation.JointLimitTests = w.previous | JointLimitTests.Value;
                     w.SwitchedOn = true;
                 }
@@ -68,6 +72,7 @@ namespace VcMcp
                 if (SwitchedOn)
                 {
                     try { simulation.JointLimitTests = previous; } catch (Exception) { }
+                    try { simulation.JointLimitTestSettings = previousActions; } catch (Exception) { }
                 }
                 simulation = null;
             }

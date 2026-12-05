@@ -10,9 +10,13 @@
 #   .\tests\regression.ps1                 run all groups
 #   .\tests\regression.ps1 -Only robots    run one group (core, simulation, robots, documentation, modeling, process, flow, domains)
 #   .\tests\regression.ps1 -StartVc        start Visual Components first if it is not running
+#   .\tests\regression.ps1 -Match "Palletizing:*"   only checks whose name matches (later checks may need the layout of earlier ones)
+#   -KeepLayout                             leave the last test layout open (for debugging)
 param(
     [string]$Url = "http://127.0.0.1:8765/mcp",
     [string]$Only = "",
+    [string]$Match = "",
+    [switch]$KeepLayout,
     [switch]$StartVc
 )
 $ErrorActionPreference = "Stop"
@@ -72,6 +76,7 @@ $results = New-Object System.Collections.Generic.List[object]
 $group = ""
 function Test-Step([string]$name, [scriptblock]$body) {
     if ($Only -and $group -ne $Only) { return }
+    if ($Match -and $name -notlike $Match) { return }
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $detail = ""
     $ok = $false
@@ -114,7 +119,7 @@ Test-Step "all expected tools are listed" {
                 "vc_parameter_study vc_assembly vc_product_filter vc_pm_resources vc_screenshot vc_layout_check vc_check_reach " +
                 "vc_palletize vc_simulation_status vc_feature vc_colliders vc_property vc_link vc_mesh vc_parametrize vc_physics_settings " +
                 "vc_physics_stats vc_recorder vc_scatter vc_script_eval vc_primitives vc_bounds vc_props vc_relpose vc_export_animation vc_human_pose " +
-                "vc_move_group vc_robot_motion_log vc_throughput"
+                "vc_move_group vc_robot_motion_log vc_throughput vc_human"
     $missing = $expected.Split(" ") | Where-Object { $names -notcontains $_ }
     Assert ($missing.Count -eq 0) ("missing: " + ($missing -join ", ") + " (tool groups switched off in the panel?)")
     "$($names.Count) tools"
@@ -638,7 +643,37 @@ Test-Step "human pose: hand box from mesh points, path check over an edge, pose 
     Assert ("$j" -match "result = 0") "pose not restored: $j"
     Call "vc_delete_component" @{ name = "PoseHuman" } | Out-Null
     "hand at x=$($h.center[0]) z=$($h.center[2]), first violation t=$($c.path_check.violations[0].t)"
-}Test-Step "navigation status without controller" {
+}
+Test-Step "human program: walk, pick, carry between the palms, release onto a table, work; timeline = run; reset restores" {
+    Add-Model (Join-Path $models "Visual Components\Resources\Human (Otto).vcmx") "Walker"
+    Call "vc_set_transform" @{ component = "Walker"; x = 9000; y = 0 } | Out-Null
+    Call "vc_primitives" @{ component = "WalkBox"; position = @(12450, 0, 750); primitives = @(@{ type = "box"; name = "B"; size = @(300, 300, 250) }) } | Out-Null
+    Call "vc_primitives" @{ component = "WalkTable"; position = @(12000, 3600, 0); primitives = @(@{ type = "box"; name = "T"; size = @(800, 600, 700) }) } | Out-Null
+    $steps = @(@{ type = "walk"; to = @(12000, 0) }, @{ type = "pose"; pose = "pick" }, @{ type = "grasp"; part = "WalkBox" },
+               @{ type = "pose"; pose = "carry"; time_s = 0.5 }, @{ type = "walk"; to = @(12000, 3000); via = @(,@(13000, 1500)); rz = 90 },
+               @{ type = "pose"; pose = "place" }, @{ type = "release"; onto = "WalkTable"; at = @(12000, 3500, 700) },
+               @{ type = "pose"; pose = "stand" }, @{ type = "work"; time_s = 4 })
+    $plan = Call "vc_human" @{ component = "Walker"; action = "plan"; steps = $steps }
+    Assert ($plan.motion_source -match "walk" -and @($plan.timeline).Count -eq 9) "plan: $($plan | ConvertTo-Json -Depth 4 -Compress)"
+    $set = Call "vc_human" @{ component = "Walker"; steps = $steps }
+    Assert ([math]::Abs($set.end_s - $plan.end_s) -lt 0.01) "set and plan differ"
+    # carried: box centre between the wrists (in the middle of the second walk)
+    Call "vc_simulation_run" @{ duration_s = 6; reset = $true } | Out-Null
+    $mid = Py "vc.getSimulation().update()`nh = world.findComponent('Walker')`nb = world.findComponent('WalkBox')`nc = b.WorldPositionMatrix * b.BoundingBox.Center`nr = h.findNode('RWrist').WorldPositionMatrix.P`nl = h.findNode('LWrist').WorldPositionMatrix.P`nprint('D=%.0f' % ((c.X - (r.X + l.X) / 2) ** 2 + (c.Y - (r.Y + l.Y) / 2) ** 2 + (c.Z - (r.Z + l.Z) / 2) ** 2) ** 0.5)"
+    Assert ("$mid" -match "D=(\d+)" -and [int]$Matches[1] -lt 150) "box not between the hands: $mid"
+    $run = Call "vc_simulation_run" @{ duration_s = 12 }
+    $fin = ($run.new_messages | Where-Object { $_ -match "program finished at t=([\d.]+)" } | Select-Object -First 1)
+    Assert ($fin -and [math]::Abs([double]$Matches[1] - $plan.end_s) -lt 0.05) "finish $fin vs plan $($plan.end_s)"
+    $end = Py "vc.getSimulation().update()`nh = world.findComponent('Walker').WorldPositionMatrix`nb = world.findComponent('WalkBox')`nm = b.WorldPositionMatrix`nprint('H=%.0f,%.0f,%.0f B=%.0f,%.0f,%.0f P=%s' % (h.P.X, h.P.Y, h.WPR.Z, m.P.X, m.P.Y, m.P.Z, b.Parent.Name))"
+    Assert ("$end" -match "H=12000,3000,90 B=12000,3500,700 P=WalkTable") "end state: $end"
+    Call "vc_simulation" @{ action = "reset" } | Out-Null
+    $back = Py "b = world.findComponent('WalkBox')`nprint('X=%.0f P=%s' % (b.WorldPositionMatrix.P.X, b.Parent.Name))"
+    Assert ("$back" -match "X=12450 P=") "reset: $back"
+    Call "vc_human" @{ component = "Walker"; action = "delete" } | Out-Null
+    foreach ($n in "Walker", "WalkBox", "WalkTable") { Call "vc_delete_component" @{ name = $n } | Out-Null }
+    "plan = run ($($plan.end_s) s), box between the hands, ends on the table, reset restores"
+}
+Test-Step "navigation status without controller" {
     $n = Call "vc_navigation" @{ action = "status" }
     Assert ($n.controllers.Count -eq 0 -and $n.note) "unexpected controllers"
     "no controller, note given"
@@ -817,6 +852,7 @@ Test-Step "Machine tending: robot in front of a CNC lathe loads and unloads it" 
     "Sink received $p parts in 300 s"
 }
 Test-Step "Palletizing: robot stacks boxes 3 x 2 x 2 onto Euro pallets" {
+    # 12 boxes at a 4 s feeder interval (robot about 4.1 s per box): one pallet per ~49 s, the first after ~64 s -> 4 in 300 s
     $p = Run-Cell @(
         @{ tool = "vc_add_component"; arguments = @{ path = "$vcm\Feeders\Feeder.vcmx"; name = "BoxFeeder"; x = 0; y = 0 } },
         @{ tool = "vc_add_component"; arguments = @{ path = "$vcm\Conveyors\Conveyor.vcmx"; name = "BoxConveyor" } },
@@ -856,7 +892,7 @@ Test-Step "Palletizing: robot stacks boxes 3 x 2 x 2 onto Euro pallets" {
         @{ tool = "vc_process_flow"; arguments = @{ flow_group = "Box"; steps = @("FromConveyor", "Inline Process") } },
         @{ tool = "vc_process_flow"; arguments = @{ flow_group = "Pallet"; steps = @("Inline Process", "Sink") } },
         @{ tool = "vc_transport_link"; arguments = @{ action = "create"; from = "Pick"; to = "Stack"; controller = "RobotCtrl"; flow_group = "Box" } },
-        @{ tool = "vc_transport_link"; arguments = @{ action = "create"; from = "Stack"; to = "Sink"; controller = "interpolating"; flow_group = "Pallet" } }) "Sink" 5
+        @{ tool = "vc_transport_link"; arguments = @{ action = "create"; from = "Stack"; to = "Sink"; controller = "interpolating"; flow_group = "Pallet" } }) "Sink" 4
     "Sink received $p loaded pallets (12 boxes each) in 300 s"
 }
 Test-Step "Palletizing: PTP transfer, transfer check, motion log, acceptance run, product balance" {
@@ -884,7 +920,8 @@ Test-Step "Palletizing: pattern positions, already connected, throughput, warm-u
     Assert ($again.already_connected) "second vc_connect: $($again | ConvertTo-Json -Compress)"
     $t = Call "vc_throughput" @{ duration_s = 400; after_s = 100; components = @("Stack", "Sink") }
     $stack = $t.throughput.components | Where-Object component -eq "Stack"
-    Assert ($stack.products_out -ge 2 -and $stack.cycle_time_s.mean -gt 0) "throughput: $($t.throughput | ConvertTo-Json -Depth 5 -Compress)"
+    # the pallet leaves with its 12 boxes attached: 13 products, one departure, about 49 s apart
+    Assert ($stack.departures -ge 2 -and $stack.products_per_departure -eq 13 -and $stack.cycle_time_s.mean -gt 30) "throughput: $($t.throughput | ConvertTo-Json -Depth 5 -Compress)"
     $w = Call "vc_simulation_run" @{ duration_s = 200; reset = $true; warmup_s = 100 }
     Assert ($w.after_warmup -and @($w.after_warmup.counts).Count -ge 1) "after_warmup: $(($w | ConvertTo-Json -Depth 3 -Compress).Substring(0, 300))"
     Call "vc_simulation_run" @{ duration_s = 30; reset = $true; background = $true } | Out-Null
@@ -925,7 +962,7 @@ Test-Step "Palletize label_outward: one TransportIn per position into turned fra
 
 # ---------------------------------------------------------------- report
 
-try { Call "vc_new_layout" @{ discard_changes = $true } | Out-Null } catch { }
+if (-not $KeepLayout) { try { Call "vc_new_layout" @{ discard_changes = $true } | Out-Null } catch { } }
 $failed = @($results | Where-Object { -not $_.Ok })
 $resultsDir = Join-Path $PSScriptRoot "results"
 New-Item -ItemType Directory -Force $resultsDir | Out-Null

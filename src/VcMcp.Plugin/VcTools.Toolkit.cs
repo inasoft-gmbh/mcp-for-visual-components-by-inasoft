@@ -149,6 +149,31 @@ namespace VcMcp
                     Prop("path_check", "object", "{poses: [{...}, {...}], steps: 20, parts: [...], obstacles: [{name, edge: {x, z, toward: '+x'|'-x', y_min, y_max}} | {name, min: [x,y,z], max: [x,y,z]}]} in the chosen frame"),
                     Prop("keep_pose", "boolean", "true: leave the human in the (last) pose"))));
 
+            tools.Add(LibTool("vc_human", "human_program", false,
+                "Motion program for a human model WITHOUT Process Modeling (e.g. a worker walking to a machine, picking up a part, " +
+                "carrying it to a table and working there; for videos and glTF export). Writes the component script " +
+                "McpHumanProgram into the human; it runs when the simulation starts. Steps: walk {to: [x, y], via: [[x, y], ...], " +
+                "rz, speed} (world mm; turns into curves while walking, turns on the spot only above 60 deg), turn {rz}, pose " +
+                "{pose: stand|carry|pick|place|tool|reach_forward|reach_low|squat or {Joint: degrees}, time_s}, grasp {part, hand: " +
+                "both (default, held between the palms as in the carry pose)|right|left, snap}, release {part, onto: component, at: " +
+                "[x, y, z]}, work {time_s} (the model's work cycle), wait {time_s}. The walk/carry/pick/work motions are the " +
+                "keyframes of the model's own animation routines, interpolated with splines, eased in and out, gait tied to the " +
+                "distance walked (no sliding feet). Returns the timeline (start/end per step). action=plan: timeline only; get; " +
+                "poses; delete. Humans driven by a transport controller (vc_pm_resources) must not get a program.",
+                Schema(
+                    Prop("component", "string", "Human model (Human (Otto/Anna) ...)", true),
+                    Prop("action", "string", "set (default) | plan | get | poses | delete", false, "set", "set", "plan", "get", "poses", "delete"),
+                    Prop("steps", "array", "set/plan: the steps, e.g. [{\"type\": \"walk\", \"to\": [2000, 0]}, {\"type\": \"pose\", \"pose\": \"pick\"}, " +
+                         "{\"type\": \"grasp\", \"part\": \"Box\"}, {\"type\": \"pose\", \"pose\": \"carry\"}, {\"type\": \"walk\", \"to\": [4000, 1500], \"rz\": 90}, " +
+                         "{\"type\": \"pose\", \"pose\": \"place\"}, {\"type\": \"release\", \"onto\": \"Table\", \"at\": [4000, 2000, 700]}]"),
+                    Prop("speed", "number", "Walking speed in mm/s (default: the model's MoveSpeed)"),
+                    Prop("speed_loaded", "number", "Walking speed while holding a part (default: MoveSpeedLoaded)"),
+                    Prop("turn_speed", "number", "Turning speed in deg/s (default: TurnSpeed)"),
+                    Prop("start_s", "number", "Simulation time at which the program starts (default 0)"),
+                    Prop("repeat", "integer", "Run the steps this many times (default 1)"),
+                    Prop("trace", "boolean", "Print a message after each step (vc_get_messages contains='vc_human')"),
+                    Prop("dt", "number", "Animation step in seconds (default 0.04 = 25 frames per second)"))));
+
             tools.Add(LibTool("vc_property", "component_property", false,
                 "Component properties for parametric models: create (type real/int/bool/string, default, step values given as a list " +
                 "or as min/max/step - e.g. a length 700..2000 in steps of 100 -, rebuild on change), list, delete. Use the property " +

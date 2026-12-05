@@ -78,6 +78,7 @@ namespace VcMcp
             private bool includeSamples;
             private ISimulation simulation;
             private EventHandler<EventArgs> handler;
+            private SimTicker ticker;
 
             /// <summary>UI thread.</summary>
             public static MotionLog Create(ISimWorld world, JArray names, double sampleS, bool includeSamples)
@@ -113,6 +114,8 @@ namespace VcMcp
                 simulation = sim;
                 handler = (s, e) => Sample(false);
                 simulation.SimulationRender += handler;
+                // frames are not rendered in every session: also sample by simulation time
+                ticker = SimTicker.Start(sim, sampleS, t => Sample(false));
                 Sample(true);
             }
 
@@ -120,6 +123,7 @@ namespace VcMcp
             public void Stop()
             {
                 if (simulation == null) return;
+                ticker?.Stop();
                 try { simulation.SimulationRender -= handler; } catch (Exception) { }
                 simulation = null;
             }

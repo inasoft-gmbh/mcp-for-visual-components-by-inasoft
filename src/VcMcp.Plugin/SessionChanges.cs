@@ -31,6 +31,8 @@ namespace VcMcp
             if (tool.Name == "vc_props" && (args == null || args["write"] == null || !args["write"].HasValues)) return;
             // vc_human_pose restores the pose unless keep_pose
             if (tool.Name == "vc_human_pose" && (args == null || args["keep_pose"] == null || !(args["keep_pose"].Type == Newtonsoft.Json.Linq.JTokenType.Boolean && (bool)args["keep_pose"]))) return;
+            // vc_human changes only with set/delete
+            if (tool.Name == "vc_human" && args != null && new[] { "plan", "get", "poses" }.Contains((string)args["action"] ?? "", StringComparer.OrdinalIgnoreCase)) return;
             lock (Sync)
             {
                 if (tool.Name == "vc_new_layout" || (tool.Name == "vc_load_layout" && !(args?.Value<bool?>("merge") ?? false)))
