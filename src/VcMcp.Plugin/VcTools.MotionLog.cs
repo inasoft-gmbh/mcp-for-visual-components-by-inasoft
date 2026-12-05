@@ -55,7 +55,7 @@ namespace VcMcp
             return SimulationRunCore(run, timeout, log);
         }
 
-        private sealed class MotionLog
+        private sealed class MotionLog : IRunObserver
         {
             private const int MaxSamples = 50000;
 

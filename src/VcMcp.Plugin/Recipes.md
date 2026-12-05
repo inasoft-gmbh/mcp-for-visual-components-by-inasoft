@@ -152,6 +152,14 @@ Signals: `sig1.connect(sig2)`. `vc_list_interfaces` shows the interfaces and sig
 4. `vc_simulation_run` with `duration_s: 60, reset: true`; the statistics (PartsEntered/PartsExited) show whether parts are flowing.
 5. `vc_screenshot` with `fill: true` to check the result.
 
+Conveyor look (Presets): `Presets` is a step property whose values are, among others, `Belt Conveyor` and `Roll Conveyor`
+(not "Roller Conveyor"); `vc_props` refuses other values and lists the valid ones. After further property changes `Presets`
+can read back as "Belt Conveyor" while the look stays as set: the look comes from `ShowBelts` / `ShowRollers`, so set
+those for a roller conveyor (`ShowBelts=false`, `ShowRollers=true`) and check the look in a screenshot, not Presets.
+Cycle time and throughput: `vc_throughput` (time between products per component, parts per hour, warm-up ignored with
+`after_s`). `warmup_s` of `vc_simulation_run` only shifts VC's percentages; its part counters count from 0, so the
+result adds `after_warmup` with the counts after the warm-up.
+
 ## Robots
 
 Tools: `vc_robot_info`, `vc_robot_set_joints`, `vc_robot_move_to` (inverse kinematics, reports reachability),
@@ -362,6 +370,13 @@ Fixed rules; a run that skips one of them is not an acceptance.
    difference means products vanished (e.g. a conveyor end without a successor deletes them silently).
 7. Palletizers (4 axes): `robot_stand` switches AutoHoming off (a J1 swing after every part) and fills
    `Track::RobotJointsOnMove` with one value per joint.
+8. `vc_check_reach` with the palletizing station as a target checks every place position of its pattern and warns when
+   the carried part passes too low over the parts of the same layer or starts below the full stack's top. A target
+   behind the robot is outside J1's range: turn the robot as `j1.suggestion` says instead of moving it closer.
+9. Fences: `vc_layout_check` reports a fence inside the robot's reach (info: needs a safe zone in the robot controller)
+   and conveyors that run through a fence without an opening.
+10. Labels outward: `vc_palletize orient=label_outward label_side=+x` turns the outer parts so the label faces out
+    (one TransportIn per position instead of VC's pattern); `rotations` sets the angle per position.
 
 ## Pick and place with signal actions (tested)
 

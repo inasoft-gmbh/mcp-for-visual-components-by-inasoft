@@ -114,7 +114,7 @@ Test-Step "all expected tools are listed" {
                 "vc_parameter_study vc_assembly vc_product_filter vc_pm_resources vc_screenshot vc_layout_check vc_check_reach " +
                 "vc_palletize vc_simulation_status vc_feature vc_colliders vc_property vc_link vc_mesh vc_parametrize vc_physics_settings " +
                 "vc_physics_stats vc_recorder vc_scatter vc_script_eval vc_primitives vc_bounds vc_props vc_relpose vc_export_animation vc_human_pose " +
-                "vc_move_group vc_robot_motion_log"
+                "vc_move_group vc_robot_motion_log vc_throughput"
     $missing = $expected.Split(" ") | Where-Object { $names -notcontains $_ }
     Assert ($missing.Count -eq 0) ("missing: " + ($missing -join ", ") + " (tool groups switched off in the panel?)")
     "$($names.Count) tools"
@@ -874,6 +874,34 @@ Test-Step "Palletizing: PTP transfer, transfer check, motion log, acceptance run
     $d = Call "vc_flow_diagnose" @{}
     Assert ($d.PSObject.Properties.Name -contains "product_balance") "product balance missing: $(($d | ConvertTo-Json -Depth 3 -Compress).Substring(0, 400))"
     "PTP, transfer ok, $(@($r0.segments).Count) segments logged, acceptance_passed=$($acc.acceptance_passed)"
+}
+
+Test-Step "Palletizing: pattern positions, already connected, throughput, warm-up counts, waiting status" {
+    $c = Call "vc_check_reach" @{ component = "Robot"; targets = @("Pick", "Stack") }
+    $st = $c.targets | Where-Object target -eq "Stack"
+    Assert ($st.pattern.positions -eq 12 -and $st.pattern.reachable -eq 12) "pattern: $($st.pattern | ConvertTo-Json -Depth 4 -Compress)"
+    $again = Call "vc_connect" @{ component_a = "BoxFeeder"; component_b = "BoxConveyor" }
+    Assert ($again.already_connected) "second vc_connect: $($again | ConvertTo-Json -Compress)"
+    $t = Call "vc_throughput" @{ duration_s = 400; after_s = 100; components = @("Stack", "Sink") }
+    $stack = $t.throughput.components | Where-Object component -eq "Stack"
+    Assert ($stack.products_out -ge 2 -and $stack.cycle_time_s.mean -gt 0) "throughput: $($t.throughput | ConvertTo-Json -Depth 5 -Compress)"
+    $w = Call "vc_simulation_run" @{ duration_s = 200; reset = $true; warmup_s = 100 }
+    Assert ($w.after_warmup -and @($w.after_warmup.counts).Count -ge 1) "after_warmup: $(($w | ConvertTo-Json -Depth 3 -Compress).Substring(0, 300))"
+    Call "vc_simulation_run" @{ duration_s = 30; reset = $true; background = $true } | Out-Null
+    $s = Call "vc_simulation_status" @{ wait_s = 100 }
+    Assert ($s.state -ne "running" -and $s.waited_s -gt 0) "status after wait_s: $($s.state), waited $($s.waited_s)"
+    "12 pattern positions, already connected, $([math]::Round($stack.cycle_time_s.mean, 1)) s per pallet, status waited $($s.waited_s) s"
+}
+Test-Step "Palletize label_outward: one TransportIn per position into turned frames" {
+    Call "vc_new_layout" @{ discard_changes = $true } | Out-Null
+    Call "vc_add_component" @{ path = "$vcm\Flow Components\Inline Process.vcmx"; name = "Pal" } | Out-Null
+    $r = Call "vc_palletize" @{ component = "Pal"; part_size_mm = @(400, 400, 300); pattern = @(2, 2, 1); orient = "label_outward" }
+    $ins = @($r.statements | Where-Object { $_.type -eq "TransportIn" })
+    Assert (@($r.rotations_deg).Count -eq 4 -and $ins.Count -eq 5 -and -not $r.failed_properties) "palletize: $($r | ConvertTo-Json -Depth 5 -Compress)"
+    $again = Call "vc_palletize" @{ component = "Pal"; part_size_mm = @(400, 400, 300); pattern = @(2, 2, 1) }
+    $ins2 = @($again.statements | Where-Object { $_.type -eq "TransportIn" })
+    Assert ($ins2.Count -eq 1 -and @($again.statements | Where-Object { $_.type -eq "TransportPatternIn" }).Count -eq 1) "back to the pattern: $($again.statements | ConvertTo-Json -Depth 3 -Compress)"
+    "rotations $($r.rotations_deg -join ','), back to the pattern"
 }
 
 # ---------------------------------------------------------------- report

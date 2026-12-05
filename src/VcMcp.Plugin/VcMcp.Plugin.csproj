@@ -91,6 +91,7 @@
     <Compile Include="VcTools.Physics.cs" />
     <Compile Include="VcTools.RunChecks.cs" />
     <Compile Include="VcTools.MotionLog.cs" />
+    <Compile Include="VcTools.Throughput.cs" />
     <Compile Include="ToolGroups.cs" />
     <Compile Include="VcTools.Study.cs" />
     <Compile Include="VcTools.Batch.cs" />

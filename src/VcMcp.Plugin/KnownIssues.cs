@@ -22,6 +22,7 @@ namespace VcMcp
         internal sealed class Pitfall
         {
             public Regex Match;
+            public Regex Code;      // optional: tested against the code (calls that fail without an error)
             public string Wrong, Hint, Example;
         }
 
@@ -66,6 +67,7 @@ namespace VcMcp
                     p.Add(new Pitfall
                     {
                         Match = new Regex((string)t["match"], RegexOptions.IgnoreCase),
+                        Code = t["code"] != null ? new Regex((string)t["code"]) : null,
                         Wrong = (string)t["wrong"],
                         Hint = (string)t["hint"],
                         Example = (string)t["example"]
@@ -86,6 +88,15 @@ namespace VcMcp
             Load();
             if (string.IsNullOrEmpty(error)) return new List<string>();
             return pitfalls.Where(x => x.Match.IsMatch(error))
+                .Select(x => x.Hint + (string.IsNullOrEmpty(x.Example) ? "" : "\n  Example: " + x.Example)).ToList();
+        }
+
+        /// <summary>Hints for code that uses a call known to fail silently (empty if none).</summary>
+        public static List<string> HintsForCode(string code)
+        {
+            Load();
+            if (string.IsNullOrEmpty(code)) return new List<string>();
+            return pitfalls.Where(x => x.Code != null && x.Code.IsMatch(code))
                 .Select(x => x.Hint + (string.IsNullOrEmpty(x.Example) ? "" : "\n  Example: " + x.Example)).ToList();
         }
 

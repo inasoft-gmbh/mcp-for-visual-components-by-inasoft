@@ -347,7 +347,27 @@ namespace VcMcp
                 VcDispatcher.Invoke(() => { FinishBackgroundRun(run, "Stopped with vc_simulation_status action=stop", "stopped"); return true; }, timeout);
             else if (action != "status" && action != "stop")
                 throw new ArgumentException("Unknown action. Allowed: status, stop.");
+            double waitS = Math.Min(Num(a, "wait_s") ?? 0, MaxBlockingWait);
+            double waited = 0;
+            if (action == "status" && waitS > 0 && run.State == "running")
+            {
+                // block until the run ends or a new collision occurs (fewer status calls)
+                var w = Stopwatch.StartNew();
+                bool hadCollision = run.Monitor.HasCollision;
+                int collisions = run.Monitor.CollisionEvents;
+                try
+                {
+                    while (run.State == "running" && w.Elapsed.TotalSeconds < waitS &&
+                           (hadCollision ? run.Monitor.CollisionEvents == collisions : !run.Monitor.HasCollision))
+                        VcDispatcher.Sleep(250);
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                waited = Math.Round(w.Elapsed.TotalSeconds, 1);
+            }
             var o = new JObject { ["run_id"] = run.Id, ["state"] = run.State, ["from_s"] = R(run.StartTime), ["to_s"] = R(run.Target) };
+            if (waitS > 0) o["waited_s"] = waited;
             if (run.State == "running")
             {
                 VcDispatcher.Invoke(() =>

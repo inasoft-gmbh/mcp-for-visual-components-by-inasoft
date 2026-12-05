@@ -126,6 +126,51 @@ class AllowedValueTests(unittest.TestCase):
         self.assertEqual(L["_allowed_values"](object()), [])
 
 
+class J1Tests(unittest.TestCase):
+    def test_wrap(self):
+        self.assertEqual(L["_wrap180"](190), -170)
+        self.assertEqual(L["_wrap180"](-190), 170)
+        self.assertEqual(L["_wrap180"](45), 45)
+
+    def test_station_behind_the_robot(self):
+        # robot at rz=90, pick at world 270 deg (behind), place at world 0 deg; J1 +-165
+        sug = L["_j1_turn"]([("Pick", -90.0), ("Place", 0.0)], -165.0, 165.0, 90.0)
+        self.assertIsNotNone(sug)
+        after = sug["angles_after_deg"]
+        self.assertTrue(all(-160 <= v <= 160 for v in after.values()), after)
+        self.assertEqual(sug["j1_swing_deg"], 90.0)                  # the short way round
+
+    def test_no_orientation_fits(self):
+        # three stations 120 deg apart cannot all be inside +-50
+        self.assertIsNone(L["_j1_turn"]([("A", 0.0), ("B", 120.0), ("C", -120.0)], -50.0, 50.0, 0.0))
+
+
+class PalletTests(unittest.TestCase):
+    def test_outward_angles_3x2(self):
+        o = L["_outward_angle"]
+        self.assertEqual(o(0, 0, [3, 2, 1]), 180.0)                  # left column: -x
+        self.assertEqual(o(2, 1, [3, 2, 1]), 0.0)                    # right column: +x
+        self.assertEqual(o(1, 0, [3, 2, 1]), -90.0)                  # middle of the front row: -y
+        self.assertEqual(o(1, 1, [3, 2, 1]), 90.0)
+
+    def test_inner_position_has_no_outside(self):
+        self.assertIsNone(L["_outward_angle"](1, 1, [3, 3, 1]))
+
+    def test_rotations_label_outward_and_layers(self):
+        r = L["_pallet_rotations"]({"orient": "label_outward", "label_side": "+y"}, [3, 2, 2], [300, 400, 300])
+        self.assertEqual(len(r), 12)
+        self.assertEqual(r[:6], r[6:])                               # same per layer
+        self.assertEqual(r[0], 90.0)                                 # -x outward, label on +y: turn +90 ... wrapped
+        self.assertIsNone(L["_pallet_rotations"]({}, [3, 2, 1], [1, 1, 1]))
+
+    def test_rotations_list(self):
+        self.assertEqual(L["_pallet_rotations"]({"rotations": [0, 90]}, [2, 1, 2], [1, 1, 1]), [0.0, 90.0, 0.0, 90.0])
+        with self.assertRaises(ValueError):
+            L["_pallet_rotations"]({"rotations": [0, 90, 180]}, [2, 1, 2], [1, 1, 1])
+        with self.assertRaises(ValueError):
+            L["_pallet_rotations"]({"orient": "sideways"}, [2, 1, 1], [1, 1, 1])
+
+
 class MeshInputTests(unittest.TestCase):
     def test_single_set_from_top_level(self):
         sets = L["_mesh_sets"]({"points": [[0, 0, 0], [100, 0, 0], [0, 100, 0]], "triangles": [[0, 1, 2]], "material": "red"})

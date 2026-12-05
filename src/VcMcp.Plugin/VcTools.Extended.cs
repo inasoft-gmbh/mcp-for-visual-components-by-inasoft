@@ -93,9 +93,10 @@ namespace VcMcp
                 "connects only if there is one candidate or one clear material flow pair (output to input); otherwise it returns " +
                 "the candidates and you choose with interface_a / interface_b. Robot onto a Pick And Place Transport Controller: " +
                 "component_a = robot, component_b = controller (RobotPositioner <-> RobotPnP). A conveyor as component_b: the " +
-                "result says which way products run on it (flow); at a port that is both input and output (e.g. ioPort1 of a " +
-                "turntable or wrapper) give flow=a_to_b (outfeed) or b_to_a (infeed): a conveyor docked the wrong way round is " +
-                "docked again with its other end.",
+                "result says which way products run on it (flow). At a port that is both input and output (e.g. ioPort1 of a " +
+                "turntable or wrapper) the conveyor runs away from component_a (outfeed, the upstream convention); one docked " +
+                "the wrong way round is docked again with its other end ('corrected'). flow=b_to_a for an infeed. Components " +
+                "that are already connected are reported (already_connected) instead of an error.",
                 Schema(
                     Prop("component_a", "string", "Component that stays in place", true),
                     Prop("component_b", "string", "Component that is docked", true),
@@ -150,7 +151,10 @@ namespace VcMcp
                     Prop("reset", "boolean", "true: reset first and start at 0. VC's reset restores the state of the LAST RUN START: " +
                          "changes made since then while stopped at t > 0 are lost (the server warns). Order: reset, change, start without reset."),
                     Prop("speed_factor", "number", "Speed during the run (default 20 = 20 times real time; with collision check 5; with recording 1). Afterwards the previous value applies again."),
-                    Prop("warmup_s", "number", "Warm-up time in seconds for this run (statistics start after it); afterwards the previous value applies again"),
+                    Prop("warmup_s", "number", "Warm-up time in seconds for this run (blocking runs): VC's percentages (busy, idle...) start " +
+                                               "after it, its part counters still count from t=0, so the result adds after_warmup with the " +
+                                               "products in and out after the warm-up; afterwards the previous value applies again. " +
+                                               "Cycle times: vc_throughput"),
                     Prop("detect_collisions", "boolean", "Use it for the FINAL check once the layout runs (it slows the run down). This is the acceptance run: VC's joint limit " +
                                                          "value test is switched on for it (VC has it off by default), exceeded joint limits come back as errors, and " +
                                                          "acceptance_passed is true only without collisions and joint limit errors. true: report collisions of the robots (or of the components named in collision_components) with all other components " +
@@ -194,9 +198,12 @@ namespace VcMcp
                 Description =
                     "Status of a background run started with vc_simulation_run background=true: simulation time, progress, real " +
                     "time per simulated second, estimated remaining time, warnings so far; when finished the full result (stop reason, " +
-                    "messages, statistics). action=stop ends the run early and restores the speed. Without a background run: the " +
+                    "messages, statistics). wait_s waits for the end (or a collision) in one call. action=stop ends the run early and restores the speed. Without a background run: the " +
                     "simulation state.",
-                InputSchema = Schema(Prop("action", "string", "status (default) | stop", false, "status", "status", "stop")),
+                InputSchema = Schema(
+                    Prop("action", "string", "status (default) | stop", false, "status", "status", "stop"),
+                    Prop("wait_s", "number", "status: wait up to this many seconds (max 110) until the run has finished or a new " +
+                                             "collision occurred, instead of asking again and again")),
                 Background = SimulationStatusTool
             });
 
@@ -843,7 +850,7 @@ namespace VcMcp
         }
 
         /// <summary>The blocking run; motionLog (vc_robot_motion_log) records the robots' joints during it.</summary>
-        private static ToolResult SimulationRunCore(JObject a, int timeout, MotionLog motionLog)
+        private static ToolResult SimulationRunCore(JObject a, int timeout, IRunObserver motionLog)
         {
             if (motionLog == null && Bool(a, "background")) return StartBackgroundRun(a, timeout);
             lock (BackgroundSync)
@@ -871,6 +878,7 @@ namespace VcMcp
             ISimWorld world = null;
             ISimulation simulation = null;
             JointLimitWatch jointWatch = null;
+            ThroughputLog warmupCounts = null;
             bool speedChanged = false, runStarted = false;
             RunExtras extras = null;
             double? previousWarmup = null;
@@ -911,6 +919,9 @@ namespace VcMcp
                     {
                         previousWarmup = simulation.WarmupTime;
                         simulation.WarmupTime = Math.Max(0, warmup.Value);
+                        // VC's part counters keep counting from t=0: count the products after the warm-up ourselves
+                        warmupCounts = ThroughputLog.Create(world, null, Math.Max(0, warmup.Value), true, false);
+                        warmupCounts.Start(simulation);
                     }
 
                     // VC raises an event when a joint limit test fails; an acceptance run (detect_collisions) switches the value test on
@@ -994,6 +1005,7 @@ namespace VcMcp
                     if (collisions != null) collisions.Report(r, notes);
                     ReportJointLimits(r, monitor, jointWatch, detectCollisions, notes);
                     motionLog?.Report(r);
+                    warmupCounts?.Report(r);
                     if (notes.Count > 0) r["notes"] = new JArray(notes);
                     try
                     {
@@ -1020,6 +1032,7 @@ namespace VcMcp
                         {
                             jointWatch?.Stop();
                             motionLog?.Stop();
+                            warmupCounts?.Stop();
                             if (previousWarmup.HasValue) simulation.WarmupTime = previousWarmup.Value;
                             if (speedChanged) sim.SpeedFactor = previousSpeed;
                             if (runStarted)

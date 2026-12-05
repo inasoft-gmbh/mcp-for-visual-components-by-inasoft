@@ -96,6 +96,13 @@
       "wrong": "changing Ports / EqualPortSpazing of a wrapper or turntable model (e.g. Stretch Wrapper Conveyor)",
       "hint": "The component script of such catalog models re-creates the interfaces when the ports change: existing connections are dropped without a message, and manipulatePorts fails with IndexError (scomp[0]) when nothing is selected in VC. Change the ports first, then connect (vc_connect) and check with vc_list_interfaces; vc_props reports lost_connections.",
       "example": "vc_props write={\"Wrapper\": {\"Ports\": 2}}  ->  vc_connect component_a=\"Wrapper\" component_b=\"Outfeed\" flow=\"a_to_b\""
+    },
+    {
+      "match": "(?!)",
+      "code": "\\.loadComponent\\s*\\(",
+      "wrong": "app.loadComponent(path)",
+      "hint": "app.loadComponent returned None without an error in a session (no component loaded). Load models with the tool vc_add_component (path, name, position), or in Python with app.loadVCMX and a file URI: it returns the loaded node, its component is node.Component.",
+      "example": "nd = app.loadVCMX('file:///C:/Models/Box.vcmx'); comp = nd.Component if nd.Component is not None else nd"
     }
   ],
   "message_noise": [

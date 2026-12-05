@@ -138,22 +138,17 @@ def connect(a):
     snap = a.get("snap", True)
     na, nb = a.get("interface_a"), a.get("interface_b")
 
-    # already connected to each other: only snap again (e.g. after moving component_a), never plug a second pair
-    already = None
-    if not na and not nb:
-        for ia in _interfaces(ca):
-            try:
-                linked = [x.Name for x in ia.ConnectedComponents] if isinstance(ia, vb.vcOneToManyInterface) else \
-                    ([ia.ConnectedComponent.Name] if ia.ConnectedComponent is not None else [])
-            except Exception:
-                linked = []
-            if cb.Name in linked:
-                ib = next((x for x in _interfaces(cb) if (getattr(x, "ConnectedComponent", None) is not None and
-                                                         x.ConnectedComponent.Name == ca.Name)), None)
-                if ib is not None:
-                    na, nb = ia.Name, ib.Name
-                    already = (ia, ib)
-                    break
+    # already connected to each other: only snap again (e.g. after moving component_a), never plug a second pair.
+    # Also with interface names and with one-to-many ports (wrappers, turntables): canConnect is false for a
+    # connected pair, which used to end in "No matching interfaces"
+    already = _existing_link(ca, cb, na, nb)
+    if already is not None:
+        if already[1] is None:
+            return {"connected": True, "already_connected": True, "interface_a": ca.Name + "." + already[0].Name,
+                    "interface_b": cb.Name, "moved_component_b": False,
+                    "note": "%s.%s is already connected to %s; nothing changed (vc_disconnect first to connect it differently)."
+                            % (ca.Name, already[0].Name, cb.Name)}
+        na, nb = already[0].Name, already[1].Name
     pairs = []
     for ia in _interfaces(ca):
         if na and ia.Name != na:
@@ -170,7 +165,7 @@ def connect(a):
         pairs = [already]
     if not pairs:
         raise ValueError("No matching interfaces between '%s' and '%s'. Available: %s / %s" % (
-            ca.Name, cb.Name, [i.Name for i in _interfaces(ca)], [i.Name for i in _interfaces(cb)]))
+            ca.Name, cb.Name, _iface_states(ca), _iface_states(cb)))
 
     # prefer free interfaces
     def free(i):
@@ -234,6 +229,38 @@ def connect(a):
     return turned if turned is not None else res
 
 
+def _linked_names(i):
+    try:
+        if isinstance(i, vb.vcOneToManyInterface):
+            return [x.Name for x in i.ConnectedComponents]
+        return [i.ConnectedComponent.Name] if i.ConnectedComponent is not None else []
+    except Exception:
+        return []
+
+
+def _existing_link(ca, cb, na=None, nb=None):
+    """(interface of ca, interface of cb or None) when ca and cb are already connected (through the named interfaces)."""
+    for ia in _interfaces(ca):
+        if na and ia.Name != na:
+            continue
+        if cb.Name not in _linked_names(ia):
+            continue
+        ib = next((x for x in _interfaces(cb) if (not nb or x.Name == nb) and ca.Name in _linked_names(x)), None)
+        if ib is None and nb:
+            continue
+        return ia, ib
+    return None
+
+
+def _iface_states(c):
+    """Interface names, with their current partners: ['InInterface', 'ioPort1 (connected to Outfeed)']."""
+    out = []
+    for i in _interfaces(c):
+        linked = _linked_names(i)
+        out.append(i.Name + (" (connected to %s)" % ", ".join(linked) if linked else ""))
+    return out
+
+
 def _add_warning(res, text):
     res["warning"] = (res["warning"] + " " + text) if res.get("warning") else text
 
@@ -259,14 +286,21 @@ def _conveyor_direction(a, ca, cb, ia, ib, res, before_m, already):
             return None
         res["flow"] = "%s -> %s" % ((ca.Name, cb.Name) if role == "input" else (cb.Name, ca.Name))
         want = (a.get("flow") or "").lower().replace("-", "_").replace(" ", "_")
+        auto = False
         if want not in ("a_to_b", "b_to_a"):
             a_role = _iface_role(ia, ca)
-            if a_role is None or a_role == role:
-                res["flow_check"] = ("Products on %s run %s (%s is docked with its %s). If they should run the other way, call "
-                                     "vc_connect again with flow=%s: it docks the other end of the conveyor." % (
-                                         cb.Name, "away from " + ca.Name if role == "input" else "towards " + ca.Name, cb.Name,
-                                         role, "b_to_a" if role == "input" else "a_to_b"))
-            return None
+            if a_role is None:
+                # a port that is input and output (ioPort1 of a wrapper or turntable): component_a is upstream by the
+                # convention of this tool, so the conveyor carries products away from it (seen: an outfeed snapped with
+                # its output, rz=180, ran back into the wrapper)
+                want, auto = "a_to_b", True
+            else:
+                if a_role == role:
+                    res["flow_check"] = ("Products on %s run %s (%s is docked with its %s). If they should run the other way, call "
+                                         "vc_connect again with flow=%s: it docks the other end of the conveyor." % (
+                                             cb.Name, "away from " + ca.Name if role == "input" else "towards " + ca.Name, cb.Name,
+                                             role, "b_to_a" if role == "input" else "a_to_b"))
+                return None
         if (want == "a_to_b") == (role == "input"):
             return None
         other = _flow_interface(cb, role == "input")
@@ -285,9 +319,15 @@ def _conveyor_direction(a, ca, cb, ia, ib, res, before_m, already):
             pass
         cb.PositionMatrix = before_m
         cb.update()
-        r2 = connect(dict(a, interface_a=ia.Name, interface_b=other.Name, _flow_retry=True))
-        r2["corrected"] = ("%s was docked with its %s (%s); flow=%s: docked again with %s, products now run %s." % (
-            cb.Name, role, ib.Name, want, other.Name, r2.get("flow", want)))
+        r2 = connect(dict(a, interface_a=ia.Name, interface_b=other.Name, flow=want, _flow_retry=True))
+        if auto:
+            r2["corrected"] = ("%s was docked with its %s (%s) and would have carried products back into %s. %s.%s is input and "
+                               "output, and component_a is the upstream component, so it was docked again with %s: products now "
+                               "run %s. For an infeed into %s give flow=b_to_a." % (
+                                   cb.Name, role, ib.Name, ca.Name, ca.Name, ia.Name, other.Name, r2.get("flow", want), ca.Name))
+        else:
+            r2["corrected"] = ("%s was docked with its %s (%s); flow=%s: docked again with %s, products now run %s." % (
+                cb.Name, role, ib.Name, want, other.Name, r2.get("flow", want)))
         return r2
     except Exception:
         return None
@@ -6058,6 +6098,168 @@ def _ik(ctrl, inv, m, seed, cfg, tool, vr):
     return list(mt.JointValues)
 
 
+def _wrap180(a):
+    return (a + 180.0) % 360.0 - 180.0
+
+
+_IK_STATUS = {1: "unreachable", 2: "joint limit", 3: "unreachable", 4: "singular", 5: "unreachable", 6: "joint limit",
+              7: "unreachable"}
+
+
+def _reach_entry(c, ctrl, inv, root, joints, seed, tool, vr, x, y, z):
+    """Reachability of the point (x, y, z) with the tool pointing down: (entry, joint values or None, configuration)."""
+    m = _down_matrix(x, y, z)
+    entry = {"z_mm": _r(z)}
+    best, best_q, best_cfg = -1.0, None, None
+    try:
+        mt = ctrl.createTarget()
+        mt.TargetMode = vr.vcMotionTargetMode.ROBOTROOT
+        if tool:
+            mt.ToolName = tool
+        mt.JointValues = seed
+        mt.Target = inv * m
+        warnings = [int(w) for w in mt.getConfigWarnings()]
+        ok = [k for k, wv in enumerate(warnings) if wv == 0]
+        for cfg in ok:
+            jv = _ik(ctrl, inv, m, seed, cfg, tool, vr)
+            if jv is None or _limit_violations(joints, jv):
+                continue
+            lo, hi = _joint_limits(joints, jv)
+            mg = min(min(v - l, h - v) / max(1e-6, h - l) for v, l, h in zip(jv, lo, hi))
+            if mg > best:
+                best, best_q, best_cfg = mg, jv, cfg
+        entry["reachable"] = best_q is not None
+        if best_q is not None:
+            entry["joint_margin"] = _r(best)
+        elif ok:
+            entry["status"] = ["joint limit (coupled limits of this robot)"]
+        else:
+            entry["status"] = sorted(set(_IK_STATUS.get(w, str(w)) for w in warnings))
+    except Exception as e:
+        # the IK failed with an error: fall back to a distance estimate so that the other targets are still checked
+        entry["error"] = "inverse kinematics failed: %s" % e
+        reach = _prop_value(c, "Reach")
+        d3 = math.sqrt((x - root.P.X) ** 2 + (y - root.P.Y) ** 2 + (z - root.P.Z) ** 2)
+        entry["distance_mm"] = _r(d3)
+        if isinstance(reach, (int, float)):
+            entry["reachable_estimate"] = d3 <= 0.95 * float(reach)
+        entry["reachable"] = bool(entry.get("reachable_estimate", False))
+    return entry, best_q, best_cfg
+
+
+def _j1_analysis(c, joints, root, targets):
+    """Angles of the targets as seen from the robot (0 = its front, J1 = 0) against the range of J1, and the turn of the
+    robot that brings all of them inside with the smallest J1 swing between them. None for a robot without a limited J1."""
+    if not joints:
+        return None
+    lo_all, hi_all = _static_limits(joints)
+    lo, hi = lo_all[0], hi_all[0]
+    if hi - lo >= 355:
+        return None
+    rz = _wrap180(root.WPR.Z)
+    world = [(n, _wrap180(rel + rz)) for n, rel in targets]
+    rows = [{"target": n, "angle_to_robot_deg": _r(rel), "inside_j1": lo - 1e-6 <= rel <= hi + 1e-6} for n, rel in targets]
+    res = {"j1_min_deg": _r(lo), "j1_max_deg": _r(hi), "robot_rz_deg": _r(rz), "targets": rows}
+    if len(targets) >= 2:
+        res["j1_swing_deg"] = _r(sum(abs(targets[k + 1][1] - targets[k][1]) for k in range(len(targets) - 1)))
+    if all(r["inside_j1"] for r in rows):
+        return res
+    res["suggestion"] = _j1_turn(world, lo, hi, rz)
+    return res
+
+
+def _j1_turn(world, lo, hi, rz_now, margin=5.0):
+    """Robot rz (world) for which all target angles lie inside J1's range: smallest J1 swing between the targets in
+    their order, then targets centred in the range, then the smallest turn. None if no rz fits."""
+    best = None
+    mid = (lo + hi) / 2.0
+    for rz10 in range(-1800, 1800, 5):
+        rz = rz10 / 10.0
+        rel = [_wrap180(a - rz) for _, a in world]
+        if not all(lo + margin <= v <= hi - margin for v in rel):
+            continue
+        swing = sum(abs(rel[k + 1] - rel[k]) for k in range(len(rel) - 1))
+        key = (round(swing, 1), round(max(abs(v - mid) for v in rel), 1), abs(_wrap180(rz - rz_now)))
+        if best is None or key < best[0]:
+            best = (key, rz, rel)
+    if best is None:
+        return None
+    key, rz, rel = best
+    out = {"rz_deg": _r(rz), "turn_deg": _r(_wrap180(rz - rz_now)),
+           "angles_after_deg": {n: _r(v) for (n, _), v in zip(world, rel)}}
+    if len(rel) >= 2:
+        out["j1_swing_deg"] = _r(key[0])
+    return out
+
+
+def _pattern_positions(comp):
+    """Place positions of a TransportPatternIn statement of a station (palletizing): world points of every position,
+    layer by layer, or None. Offset, PatternCount and PatternStep are read from the statement; the positions are
+    relative to its ProductPositionFrame, else to the station's product frame."""
+    for b in comp.Behaviors:
+        if "PROCESS_EXECUTOR" not in str(b.Type):
+            continue
+        for proc in b.Processes:
+            for st in proc.Statements:
+                if type(st).__name__ != "vcTransportPatternInStatement":
+                    continue
+                cnt, step, off = _prop_value(st, "PatternCount"), _prop_value(st, "PatternStep"), _prop_value(st, "Offset")
+                if cnt is None or step is None:
+                    continue
+                base = None
+                try:
+                    base = _named_frame_world(comp, _prop_value(st, "ProductPositionFrame"))
+                    fname = getattr(_prop_value(st, "ProductPositionFrame"), "Name", None) or str(_prop_value(st, "ProductPositionFrame"))
+                except Exception:
+                    base = None
+                if base is None:
+                    base, fname = _product_frame_world(comp)
+                origin = base * off if off is not None else vc.vcMatrix.new(base)
+                n = [max(1, int(round(v))) for v in (cnt.X, cnt.Y, cnt.Z)]
+                st_ = [float(step.X), float(step.Y), float(step.Z)]
+                pos = []
+                for k in range(n[2]):
+                    for j in range(n[1]):
+                        for i in range(n[0]):
+                            m = vc.vcMatrix.new(origin)
+                            m.translateRel(i * st_[0], j * st_[1], k * st_[2])
+                            pos.append(((i, j, k), (m.P.X, m.P.Y, m.P.Z)))
+                return {"process": proc.Name, "count": n, "step": st_, "frame": fname, "positions": pos}
+    return None
+
+
+def _check_pattern(c, ctrl, inv, root, joints, seed, tool, vr, pat, part_h, approach):
+    """Grasp and approach point of every place position of a pattern, the full stack's height and the clearance of the
+    carried part above the parts already placed in the same layer."""
+    h = pat["step"][2] if pat["step"][2] > 1 else part_h
+    bad, ok = [], 0
+    for idx, (x, y, z) in pat["positions"]:
+        g, gq, _ = _reach_entry(c, ctrl, inv, root, joints, seed, tool, vr, x, y, z + h)
+        ap, aq, _ = _reach_entry(c, ctrl, inv, root, joints, seed, tool, vr, x, y, z + h + approach)
+        if g.get("reachable") and ap.get("reachable"):
+            ok += 1
+        else:
+            bad.append({"index": list(idx), "xyz": [_r(x), _r(y), _r(z)], "grasp": g.get("status") or g.get("reachable"),
+                        "approach": ap.get("status") or ap.get("reachable")})
+    zs = [p[1][2] for p in pat["positions"]]
+    top = max(zs) + h
+    res = {"process": pat["process"], "frame": pat["frame"], "count": pat["count"], "step_mm": [_r(v) for v in pat["step"]],
+           "positions": len(pat["positions"]), "reachable": ok, "unreachable_count": len(bad), "unreachable": bad[:20],
+           "first_layer_z_mm": _r(min(zs)), "stack_top_z_mm": _r(top),
+           "transit_clearance_mm": _r(approach - h)}
+    warnings = []
+    if bad:
+        warnings.append("%d of %d place positions on %s are not reachable from above (first: index %s)." % (
+            len(bad), len(pat["positions"]), pat["process"], bad[0]["index"]))
+    if approach - h < 50:
+        warnings.append("At the approach height the carried part is only %g mm above the parts already placed in the same "
+                        "layer (approach %g mm, part %g mm high): set the place approach (LinkDefaults::PlaceApproach) to at "
+                        "least %g mm." % (_r(approach - h), _r(approach), _r(h), _r(h + 100)))
+    if warnings:
+        res["warnings"] = warnings
+    return res
+
+
 def _down_matrix(x, y, z):
     m = vc.vcMatrix.new()
     m.translateAbs(x, y, z)
@@ -6159,57 +6361,30 @@ def check_reach(a):
     joints = list(ctrl.Joints)
     seed = [j.CurrentValue for j in joints]
     out, points = [], []
+    patterns = []
     for n in names:
         comp = _comp(n)
         frame, fname = _product_frame_world(comp)
         res = {"target": comp.Name, "frame": fname}
         p = frame.P
         for label, dz in (("grasp", part_h), ("approach", part_h + approach)):
-            m = _down_matrix(p.X, p.Y, p.Z + dz)
-            entry = {"z_mm": _r(p.Z + dz)}
-            try:
-                mt = ctrl.createTarget()
-                mt.TargetMode = vr.vcMotionTargetMode.ROBOTROOT
-                if tool:
-                    mt.ToolName = tool
-                mt.JointValues = seed
-                mt.Target = inv * m
-                warnings = [int(x) for x in mt.getConfigWarnings()]
-                ok = [k for k, wv in enumerate(warnings) if wv == 0]
-                best, best_q, best_cfg = -1.0, None, None
-                for cfg in ok:
-                    jv = _ik(ctrl, inv, m, seed, cfg, tool, vr)
-                    if jv is None or _limit_violations(joints, jv):
-                        continue
-                    lo, hi = _joint_limits(joints, jv)
-                    mg = min(min(v - l, h - v) / max(1e-6, h - l) for v, l, h in zip(jv, lo, hi))
-                    if mg > best:
-                        best, best_q, best_cfg = mg, jv, cfg
-                entry["reachable"] = best_q is not None
-                if best_q is not None:
-                    entry["joint_margin"] = _r(best)
-                    if label == "approach":
-                        points.append({"target": comp.Name, "q": best_q, "cfg": best_cfg, "p": (p.X, p.Y, p.Z + dz)})
-                elif ok:
-                    entry["status"] = ["joint limit (coupled limits of this robot)"]
-                else:
-                    entry["status"] = sorted(set({1: "unreachable", 2: "joint limit", 3: "unreachable", 4: "singular",
-                                                  5: "unreachable", 6: "joint limit", 7: "unreachable"}.get(x, str(x)) for x in warnings))
-            except Exception as e:
-                # the IK failed with an error: fall back to a distance estimate so that the other targets are still checked
-                entry["error"] = "inverse kinematics failed: %s" % e
-                reach = _prop_value(c, "Reach")
-                d3 = math.sqrt((p.X - root.P.X) ** 2 + (p.Y - root.P.Y) ** 2 + (p.Z + dz - root.P.Z) ** 2)
-                entry["distance_mm"] = _r(d3)
-                if isinstance(reach, (int, float)):
-                    entry["reachable_estimate"] = d3 <= 0.95 * float(reach)
-                entry["reachable"] = bool(entry.get("reachable_estimate", False))
+            entry, best_q, best_cfg = _reach_entry(c, ctrl, inv, root, joints, seed, tool, vr, p.X, p.Y, p.Z + dz)
+            if best_q is not None and label == "approach":
+                points.append({"target": comp.Name, "q": best_q, "cfg": best_cfg, "p": (p.X, p.Y, p.Z + dz)})
             res[label] = entry
         d = ((p.X - root.P.X) ** 2 + (p.Y - root.P.Y) ** 2) ** 0.5
         res["horizontal_distance_mm"] = _r(d)
         res["height_above_robot_base_mm"] = _r(p.Z + part_h - root.P.Z)
+        res["angle_to_robot_deg"] = _r(_wrap180(math.degrees(math.atan2(p.Y - root.P.Y, p.X - root.P.X)) - root.WPR.Z))
+        # a palletizing station: every place position of its pattern, not only the station's frame
+        if a.get("pattern_positions", True) is not False:
+            pat = _pattern_positions(comp)
+            if pat is not None:
+                res["pattern"] = _check_pattern(c, ctrl, inv, root, joints, seed, tool, vr, pat, part_h, approach)
+                patterns.append((comp.Name, res["pattern"]))
         out.append(res)
-    bad = [r["target"] for r in out if not (r["grasp"]["reachable"] and r["approach"]["reachable"])]
+    bad = [r["target"] for r in out if not (r["grasp"]["reachable"] and r["approach"]["reachable"]) or
+           (r.get("pattern") and r["pattern"]["unreachable_count"] > 0)]
     result = {"component": c.Name, "tool": tool, "part_height_mm": part_h, "approach_mm": approach, "targets": out,
               "all_reachable": not bad}
     if pnp is not None:
@@ -6230,9 +6405,40 @@ def check_reach(a):
             result["transfer_hint"] = ("The controller moves LINEARLY from one station to the next (ApproachMotion=LIN), and that "
                                        "line runs through the robot or out of its limits. Set ApproachMotion=PTP (vc_pm_resources "
                                        "action=robot_stand approach_motion=PTP, or the transport link) so that it turns about J1.")
+    # J1: a target behind the robot is out of J1's range however close it is (seen: rz=90 with the station at 180 deg)
+    j1 = _j1_analysis(c, joints, root, [(r["target"], r["angle_to_robot_deg"]) for r in out])
+    if j1 is not None:
+        result["j1"] = j1
+    pattern_warn = [w for _, pt in patterns for w in pt.get("warnings", [])]
+    if pattern_warn:
+        result["pattern_warnings"] = pattern_warn
+    # the carried part starts below the top of a full stack: the move to the upper layers can sweep it into the stack
+    for pname, pt in patterns:
+        for r in out:
+            if r["target"] == pname or not r["approach"].get("reachable"):
+                continue
+            bottom = r["approach"]["z_mm"] - part_h
+            if bottom < pt["stack_top_z_mm"] - 1:
+                result.setdefault("pattern_warnings", []).append(
+                    "At the approach point of %s the carried part's bottom is at z=%g, below the top of the full stack on %s "
+                    "(z=%g): the transfer to the upper layers can sweep the part into the stack. Raise the pick approach "
+                    "(LinkDefaults::PickApproach) to at least %g mm or the infeed." % (
+                        r["target"], _r(bottom), pname, pt["stack_top_z_mm"], _r(approach + pt["stack_top_z_mm"] - bottom + 50)))
     if bad:
-        result["hint"] = ("Not reachable from above: %s. Move the robot closer (about half to two thirds of its reach away), "
-                          "raise it on a stand if the targets are high above its base, or choose a robot with a larger reach." % ", ".join(bad))
+        out_j1 = [t for t in (j1 or {}).get("targets", []) if not t["inside_j1"] and t["target"] in bad]
+        if out_j1:
+            s_ = j1.get("suggestion")
+            result["hint"] = ("%s lie(s) outside the range of J1 (%g .. %g deg) as seen from the robot (%s): moving closer does "
+                              "not help. %s" % (
+                                  ", ".join(t["target"] for t in out_j1), j1["j1_min_deg"], j1["j1_max_deg"],
+                                  ", ".join("%s at %g deg" % (t["target"], t["angle_to_robot_deg"]) for t in out_j1),
+                                  ("Turn the robot by %g deg (world rz %g instead of %g; on a stand turn the stand)%s." % (
+                                      s_["turn_deg"], s_["rz_deg"], j1["robot_rz_deg"],
+                                      ", J1 then swings %g deg between the stations" % s_["j1_swing_deg"] if s_.get("j1_swing_deg") is not None else "")
+                                   if s_ else "No orientation brings all targets into J1's range: place the robot between them.")))
+        else:
+            result["hint"] = ("Not reachable from above: %s. Move the robot closer (about half to two thirds of its reach away), "
+                              "raise it on a stand if the targets are high above its base, or choose a robot with a larger reach." % ", ".join(bad))
     if any(not _is_number(j.MinValue) or not _is_number(j.MaxValue) for j in joints):
         result["coupled_limits"] = "This robot has coupled joint limits (e.g. J3 depends on J2); they were evaluated at every pose."
     warn = _reach_warning(c)
@@ -7634,7 +7840,9 @@ def palletize(a):
     removed = []
     for s in stmts:
         n = type(s).__name__
-        if n in ("vcTransportPatternInStatement", "vcAttachProductStatement") or (n == "vcDelayStatement" and a.get("keep_delay") is not True):
+        # the TransportIn per position of an earlier orient/rotations call ("parts_1", "parts_2", ...)
+        own_in = n == "vcTransportInStatement" and s is not tin and str(_prop_value(s, "ProductVariableName") or "").startswith(parts + "_")
+        if own_in or n in ("vcTransportPatternInStatement", "vcAttachProductStatement") or (n == "vcDelayStatement" and a.get("keep_delay") is not True):
             removed.append(n.replace("vc", "").replace("Statement", ""))
             s.delete()
     prop(tin, "ProductVariableName").Value = pallet
@@ -7651,15 +7859,23 @@ def palletize(a):
     nxt = list(p.Statements)[idx] if idx < len(list(p.Statements)) else None
     if nxt is not None and type(nxt).__name__ == "vcSetStatisticsStateStatement":
         idx += 1
-    pat = p.createStatement(vx.vcStatementType.TRANSPORT_PATTERN_IN, idx)
-    prop(pat, "ProductVariableName").Value = parts
-    prop(pat, "PatternCount").Value = vc.vcVector.new(*[float(v) for v in count])
-    prop(pat, "PatternStep").Value = vc.vcVector.new(*step)
-    off = vc.vcMatrix.new()
-    off.translateAbs(-(count[0] - 1) * step[0] / 2.0, -(count[1] - 1) * step[1] / 2.0, base_z)
-    prop(pat, "Offset").Value = off
-    att = p.createStatement(vx.vcStatementType.ATTACH_PRODUCT, idx + 1)
-    applied, failed = _set_props(att, {"Parent": pallet, "Child": parts}, c)
+    rotations = _pallet_rotations(a, count, step)
+    for f in _pallet_frames(c):
+        f.delete()                                   # frames of an earlier orient/rotations call
+    if rotations is None:
+        pat = p.createStatement(vx.vcStatementType.TRANSPORT_PATTERN_IN, idx)
+        prop(pat, "ProductVariableName").Value = parts
+        prop(pat, "PatternCount").Value = vc.vcVector.new(*[float(v) for v in count])
+        prop(pat, "PatternStep").Value = vc.vcVector.new(*step)
+        off = vc.vcMatrix.new()
+        off.translateAbs(-(count[0] - 1) * step[0] / 2.0, -(count[1] - 1) * step[1] / 2.0, base_z)
+        prop(pat, "Offset").Value = off
+        att = p.createStatement(vx.vcStatementType.ATTACH_PRODUCT, idx + 1)
+        applied, failed = _set_props(att, {"Parent": pallet, "Child": parts}, c)
+    else:
+        # TransportPatternIn places every part the same way round: one TransportIn per position into its own frame
+        # (turned per position), each followed by AttachProduct
+        failed = _pallet_positions(p, c, tin, idx, count, step, base_z, rotations, pallet, parts, prop, vx)
     res = {"component": c.Name, "process": p.Name, "pattern": count, "step_mm": step, "parts_per_pallet": count[0] * count[1] * count[2],
            "footprint_mm": [_r(count[0] * step[0] - gap), _r(count[1] * step[1] - gap)], "removed": removed,
            "statements": [_pstatement(s) for s in p.Statements],
@@ -7669,6 +7885,13 @@ def palletize(a):
     if failed:
         res["failed_properties"] = failed
     warnings = []
+    if rotations is not None:
+        res["rotations_deg"] = rotations
+        res["note"] += (" Positions with their own orientation: one TransportIn per position into a frame 'PalPos_<n>' of "
+                        "this component (TransportPatternIn cannot turn single parts).")
+        if abs(size[0] - size[1]) > 1 and any(abs(r_) % 180 == 90 for r_ in rotations):
+            warnings.append("Parts turned by 90 deg need %g x %g mm instead of %g x %g: with a non-square part the grid "
+                            "positions overlap; use a square part or rotations of 0/180 only." % (size[1], size[0], size[0], size[1]))
     pal = a.get("pallet_size_mm")
     if pal and (res["footprint_mm"][0] > float(pal[0]) + 1 or res["footprint_mm"][1] > float(pal[1]) + 1):
         warnings.append("The pattern (%g x %g mm) is larger than the pallet (%g x %g mm): fewer parts per row or turn it." % (
@@ -7684,14 +7907,104 @@ def palletize(a):
         infeed = a.get("infeed_height_mm")
         if infeed is not None and surface > float(infeed) - 150:
             warnings.append(("The pallet surface (z=%g) is about as high as the infeed (%g mm): the stack grows %g mm above it. "
-                             "Put the pallet line low (ConveyorHeight 300-400 on feeder, conveyor and this station, Presets "
-                             "'Roller Conveyor'), so the full stack ends near the infeed height.") % (surface, float(infeed), top - float(infeed)))
+                             "Put the pallet line low (ConveyorHeight 300-400 on feeder, conveyor and this station, ShowRollers=true, "
+                             "ShowBelts=false), so the full stack ends near the infeed height.") % (surface, float(infeed), top - float(infeed)))
         elif infeed is None and float(station_h) > 500:
             warnings.append("The pallet station is %g mm high. For stacking upwards a low roller conveyor (ConveyorHeight 300-400, "
-                            "Presets 'Roller Conveyor') is usual, so the full stack ends near the infeed height." % float(station_h))
+                            "ShowRollers=true, ShowBelts=false) is usual, so the full stack ends near the infeed height." % float(station_h))
     if warnings:
         res["warnings"] = warnings
     return res
+
+
+def _pallet_rotations(a, count, step):
+    """Rotation (deg about z) per position of one layer (x fastest, then y), repeated for every layer, or None for a
+    plain pattern. orient='label_outward': the part's label side (label_side, default +x) faces out of the stack."""
+    rot = a.get("rotations")
+    orient = (a.get("orient") or "").lower()
+    n = count[0] * count[1]
+    if rot is not None:
+        rot = [float(v) for v in rot]
+        if len(rot) not in (n, n * count[2]):
+            raise ValueError("rotations: %d values (one per position of a layer) or %d (every position), not %d." % (
+                n, n * count[2], len(rot)))
+        return rot if len(rot) == n * count[2] else rot * count[2]
+    if not orient or orient == "same":
+        return None
+    if orient != "label_outward":
+        raise ValueError("orient: same (default) or label_outward.")
+    side = (a.get("label_side") or "+x").lower()
+    base = {"+x": 0.0, "+y": 90.0, "-x": 180.0, "-y": -90.0}.get(side)
+    if base is None:
+        raise ValueError("label_side: +x, +y, -x or -y (the side of the part that carries the label).")
+    layer = []
+    for j in range(count[1]):
+        for i in range(count[0]):
+            out = _outward_angle(i, j, count)
+            layer.append(_r(_wrap180(out - base)) if out is not None else 0.0)
+    return layer * count[2]
+
+
+def _outward_angle(i, j, count):
+    """Direction (deg) out of the layer for grid position (i, j): along the axis where the position is nearest to the
+    edge; None for an inner position."""
+    px = i - (count[0] - 1) / 2.0
+    py = j - (count[1] - 1) / 2.0
+    hx, hy = (count[0] - 1) / 2.0, (count[1] - 1) / 2.0
+    fx = abs(px) / hx if hx > 0 else 0.0
+    fy = abs(py) / hy if hy > 0 else 0.0
+    if fx < 1 - 1e-9 and fy < 1 - 1e-9:
+        return None                                # inner position: no outside
+    if fx >= fy and hx > 0:
+        return 0.0 if px > 0 else 180.0
+    return 90.0 if py > 0 else -90.0
+
+
+def _pallet_frames(c):
+    out = []
+    for f in _all_features(c.RootFeature):
+        if f.Name.startswith("PalPos_") and type(f).__name__ == "vcFrameFeature":
+            out.append(f)
+    return out
+
+
+def _pallet_positions(p, c, tin, idx, count, step, base_z, rotations, pallet, parts, prop, vx):
+    """One TransportIn + AttachProduct per position; each TransportIn places into a frame turned for that position.
+    The frames sit where the pallet's product frame is (component coordinates)."""
+    import vcFeatures as vf
+    base_w, _ = _product_frame_world(c)
+    inv = c.WorldPositionMatrix
+    inv.invert()
+    base = inv * base_w                              # product frame in component coordinates
+    failed, k, pos = {}, 0, idx
+    for lz in range(count[2]):
+        for j in range(count[1]):
+            for i in range(count[0]):
+                m = vc.vcMatrix.new(base)
+                m.translateRel(-(count[0] - 1) * step[0] / 2.0 + i * step[0], -(count[1] - 1) * step[1] / 2.0 + j * step[1],
+                               base_z + lz * step[2])
+                m.rotateRelZ(rotations[k])
+                f = c.RootFeature.create(vf.vcFeatureType.FRAME, "PalPos_%d" % (k + 1))
+                f.PositionMatrix = m
+                st = p.createStatement(vx.vcStatementType.TRANSPORT_IN, pos)
+                var = "%s_%d" % (parts, k + 1)
+                prop(st, "ProductVariableName").Value = var
+                fr = prop(st, "ProductPositionFrame")
+                if fr is not None:
+                    try:
+                        fr.Value = f
+                    except Exception:
+                        try:
+                            fr.Value = f.Name
+                        except Exception as e:
+                            failed["PalPos_%d" % (k + 1)] = str(e)
+                att = p.createStatement(vx.vcStatementType.ATTACH_PRODUCT, pos + 1)
+                _, fl = _set_props(att, {"Parent": pallet, "Child": var}, c)
+                failed.update(fl or {})
+                pos += 2
+                k += 1
+    c.rebuild()
+    return failed
 
 
 # ---------------------------------------------------------------- Camera framing
@@ -7843,6 +8156,49 @@ def layout_check(a):
             w.LayoutModified = modified
         except Exception:
             pass
+
+
+def _reach_estimate(c):
+    """(reach in mm, how it was found) of a robot: its Reach property, else the farthest point straight in front of it
+    that the inverse kinematics reaches with the tool pointing down (three heights). (None, None) if unknown."""
+    p = _find_prop(c, "Reach")
+    try:
+        if p is not None and float(p.Value) > 0:
+            return float(p.Value), "Reach property"
+    except Exception:
+        pass
+    try:
+        import vcRobotics as vr
+        _, ctrl, _ = _robot(c.Name)
+        joints = list(ctrl.Joints)
+        seed = [j.CurrentValue for j in joints]
+        root = c.WorldPositionMatrix
+        inv = c.WorldPositionMatrix
+        inv.invert()
+        ang = math.radians(root.WPR.Z)
+
+        def ok(r, dz):
+            m = _down_matrix(root.P.X + r * math.cos(ang), root.P.Y + r * math.sin(ang), root.P.Z + dz)
+            mt = ctrl.createTarget()
+            mt.TargetMode = vr.vcMotionTargetMode.ROBOTROOT
+            mt.JointValues = seed
+            mt.Target = inv * m
+            return any(int(w) == 0 for w in mt.getConfigWarnings())
+        best = 0.0
+        for dz in (300.0, 800.0, 1300.0):
+            lo, hi = 100.0, 6000.0
+            if not ok(lo, dz):
+                continue
+            for _ in range(14):
+                mid = (lo + hi) / 2.0
+                if ok(mid, dz):
+                    lo = mid
+                else:
+                    hi = mid
+            best = max(best, lo)
+        return (best, "estimated with the inverse kinematics, tool pointing down") if best > 0 else (None, None)
+    except Exception:
+        return None, None
 
 
 def _is_fence(c):
@@ -8033,6 +8389,45 @@ def _layout_check(a, w):
                     "approach_motion=PTP), then vc_check_reach" % (impl.Name, robot))
     except Exception:
         pass
+
+    # 3d. fences: inside a robot's reach (needs a safe zone, e.g. SafeMove) and conveyors running through a fence
+    fences = [(n, d) for n, d in info.items() if d["fence"] and d["tree"] is not None]
+    if fences:
+        for n, d in info.items():
+            if not d["robot"] or d["tree"] is None or is_tool(n):
+                continue
+            reach, how = _reach_estimate(d["c"])
+            if not reach:
+                continue
+            p = d["c"].WorldPositionMatrix.P
+            near = []
+            for fn, fd in fences:
+                (l, h_) = fd["tree"]
+                dx = max(l[0] - p.X, 0.0, p.X - h_[0])
+                dy = max(l[1] - p.Y, 0.0, p.Y - h_[1])
+                near.append((math.hypot(dx, dy), fn))
+            dist, fn = min(near)
+            if dist < reach:
+                add("info", "fence_reach", [n, fn],
+                    "The fence %s is %g mm from the base of %s, inside its reach (%g mm, %s): the robot can reach over or "
+                    "into it. Usual with a safe zone in the robot controller (e.g. ABB SafeMove); otherwise the fence must "
+                    "stand farther away." % (fn, _r(dist), n, _r(reach), how),
+                    "configure a safe zone that keeps the robot %g mm inside, or move the fence to at least %g mm "
+                    "(reach plus the safety distance)" % (_r(reach - dist), _r(reach)))
+        for n, d in info.items():
+            if d["tree"] is None or d["fence"] or not _is_conveyor(d["c"]):
+                continue
+            l, h_ = d["tree"]
+            for fn, fd in fences:
+                fl, fh = fd["tree"]
+                ox = min(h_[0], fh[0]) - max(l[0], fl[0])
+                oy = min(h_[1], fh[1]) - max(l[1], fl[1])
+                oz = min(h_[2], fh[2]) - max(l[2], fl[2])
+                if ox > 10 and oy > 10 and oz > 10:
+                    add("warning", "fence_crossing", [n, fn],
+                        "%s runs through the fence %s without an opening." % (n, fn),
+                        "leave a gap in the fence where the conveyor passes (two segments, or a fence opening / light "
+                        "curtain component) and keep the gap small enough for the safety distance")
 
     # 4. generic models scaled out of proportion
     for n, d in info.items():

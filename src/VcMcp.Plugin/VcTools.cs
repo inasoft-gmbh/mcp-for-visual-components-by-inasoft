@@ -296,6 +296,7 @@ namespace VcMcp
             AddStudyTools(tools);
             AddBatchTools(tools);
             AddMotionLogTools(tools);
+            AddThroughputTools(tools);
             AddUndoSupport(tools);
             registeredTools = tools;
             return tools;
@@ -558,7 +559,7 @@ namespace VcMcp
             "vc_views", "vc_layers", "vc_screenshot", "vc_run_python", "vc_execute_command", "vc_undo", "vc_save_layout",
             "vc_export", "vc_new_layout", "vc_load_layout", "vc_drawing", "vc_statistics_dashboard", "vc_connectivity",
             "vc_batch", "vc_save_component", "vc_bom", "vc_robot_set_joints", "vc_robot_move_to", "vc_physics_stats", "vc_recorder",
-            "vc_script_eval", "vc_export_animation", "vc_robot_motion_log"
+            "vc_script_eval", "vc_export_animation", "vc_robot_motion_log", "vc_throughput"
         };
 
         /// <summary>
@@ -751,6 +752,10 @@ namespace VcMcp
                     foreach (string hint in KnownIssues.HintsFor(error))
                         parts.Add("Hint: " + hint);
             }
+            // calls that fail silently (e.g. app.loadComponent returns None): a hint from the code itself
+            if (userScope)
+                foreach (string hint in KnownIssues.HintsForCode(code))
+                    if (!parts.Contains("Hint: " + hint)) parts.Add("Hint: " + hint);
             if (parts.Count == 0) parts.Add("(executed, no output)");
             return ToolResult.FromText(string.Join("\n", parts), !ok);
         }
@@ -1131,6 +1136,17 @@ print('\n'.join(_out))
         private static List<string> AllowedValues(IProperty p)
         {
             var list = new List<string>();
+            try
+            {
+                System.Collections.IEnumerable direct = p.AllowedValues as System.Collections.IEnumerable;
+                if (direct != null)
+                    foreach (object v in direct)
+                        if (v != null) list.Add(Convert.ToString(v, CultureInfo.InvariantCulture));
+                if (list.Count > 0) return list;
+            }
+            catch (Exception)
+            {
+            }
             foreach (string name in new[] { "AllowedValues", "StepValues" })
             {
                 try

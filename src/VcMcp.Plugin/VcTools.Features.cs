@@ -316,8 +316,10 @@ namespace VcMcp
                 "at pallet_height_mm), AttachProduct puts them onto the pallet, TransportOut passes the loaded pallet on. Use an " +
                 "'Inline Process' (Flow Components) plugged into the pallet conveyor; bring the parts with vc_transport_link and a robot " +
                 "controller. Removes a Delay of the process unless keep_delay=true. Stacking upwards: put the pallet line LOW " +
-                "(ConveyorHeight 300-400 on feeder, conveyor and station, Presets 'Roller Conveyor'), so the full stack ends near " +
-                "the infeed height; the result reports pallet surface and stack top.",
+                "(ConveyorHeight 300-400 on feeder, conveyor and station, ShowRollers=true, ShowBelts=false), so the full stack ends near " +
+                "the infeed height; the result reports pallet surface and stack top. All parts lie the same way round; " +
+                "orient=label_outward (label on label_side) or rotations per position turn single parts: then one TransportIn " +
+                "per position into its own frame PalPos_<n> instead of the pattern.",
                 Schema(
                     Prop("component", "string", "Component with the process (e.g. Inline Process)", true),
                     Prop("part_size_mm", "array", "[x, y, z] of one part (vc_get_component size_mm)", true),
@@ -328,7 +330,10 @@ namespace VcMcp
                     Prop("process", "string", "Process name (default: the first)"),
                     Prop("keep_delay", "boolean", "Keep an existing Delay statement"),
                     Prop("infeed_height_mm", "number", "Height of the parts' infeed (e.g. 700): warns if the pallet stands about as high"),
-                    Prop("pallet_source", "string", "TransportIn Source of the pallet (default: 'From Container' when the station is plugged into a conveyor)"))));
+                    Prop("pallet_source", "string", "TransportIn Source of the pallet (default: 'From Container' when the station is plugged into a conveyor)"),
+                    Prop("orient", "string", "same (default: VC's pattern) | label_outward: every part on the outside turns its label side out of the stack", false, "same", "label_outward"),
+                    Prop("label_side", "string", "orient=label_outward: side of the part with the label: +x (default), +y, -x, -y"),
+                    Prop("rotations", "array", "Rotation in degrees per position of a layer (x first, then y; repeated for every layer) or per position of all layers"))));
 
             McpTool layoutCheck = LibTool("vc_layout_check", "layout_check", true,
                 "Self-check of what you built: by default it checks the components added, moved, connected or changed through " +
@@ -339,7 +344,9 @@ namespace VcMcp
                 "conveyors, AGVs, workstations, modeled components): geometry inside each other, too little clearance between " +
                 "unconnected components, tilted or upside-down components, floating or sunken ones, a carrier (pedestal, table, " +
                 "stand) smaller than the foot it carries, generic robots scaled out of proportion, and with part_size_mm a tool " +
-                "too small for the part or a conveyor narrower than the part. Every issue has a fix hint. Call it after building " +
+                "too small for the part or a conveyor narrower than the part, robot transfers driven linearly across the robot, " +
+                "fences inside a robot's reach (needs a safe zone, info) and conveyors running through a fence without an opening. " +
+                "Resource location markers and fence segments meeting at corners are not reported. Every issue has a fix hint. Call it after building " +
                 "or changing a layout, BEFORE the first simulation run, and fix errors and warnings first.",
                 Schema(
                     Prop("clearance_mm", "number", "Minimum gap between components that are not connected (default 50, 0 = off)"),
@@ -381,6 +388,10 @@ namespace VcMcp
                 "robot's Pick And Place controller uses (LinkDefaults::ApproachMotion; LIN = straight line in space, PTP = turn about J1): " +
                 "reach, joint flips, the robot's coupled joint limits (palletizers: J3 depends on J2) at every sample and whether a " +
                 "straight line runs through the robot near J1. transfers_ok=false means the run will fail or move impossibly. " +
+                "A station with a TransportPatternIn (vc_palletize) is checked at EVERY place position of its pattern (grasp and " +
+                "approach), with the full stack's height and the clearance of the carried part above the parts of the same layer. " +
+                "Targets outside J1's range (e.g. behind the robot) are named with the turn of the robot that brings all targets " +
+                "inside with the smallest J1 swing (j1.suggestion), instead of 'move closer'. " +
                 "Use it after arranging a cell instead of waiting for 'out of reach' in a run.",
                 Schema(
                     Prop("component", "string", "Name of the robot", true),
@@ -390,6 +401,7 @@ namespace VcMcp
                     Prop("transfer_motion", "string", "PTP or LIN (default: the controller's ApproachMotion, else PTP)", false, "PTP", "LIN"),
                     Prop("check_transfer", "boolean", "Check the transfers between the targets (default true)"),
                     Prop("transfer_samples", "integer", "Samples per transfer (default 40)"),
+                    Prop("pattern_positions", "boolean", "Check every position of a station's TransportPatternIn (default true)"),
                     Prop("tool", "string", "Tool frame name (default: the robot's last tool frame)"))));
 
             tools.Add(LibTool("vc_robot_placement", "robot_placement", false,
